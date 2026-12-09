@@ -1,5 +1,7 @@
-# Builds the installers and attaches them to a draft GitHub release when a
-# version tag is pushed, for example:  git tag v1.0.0 && git push origin v1.0.0
+# Builds the installers and attaches them to a draft GitHub release, either
+# when a version tag is pushed (git tag v1.1.0 && git push origin v1.1.0) or
+# when the workflow is run by hand from the Actions tab. Run by hand, the
+# release is named after the version in package.json, for example v1.1.0.
 # Review the draft on GitHub, then publish it.
 #
 # The macOS build is universal (Apple silicon and Intel). Installers are not
@@ -60,10 +62,11 @@ jobs:
           # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: Linetime ${{ github.ref_name }}
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__' }}
+          releaseName: Linetime ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__' }}
           releaseBody: |
             Installers for macOS (universal), Windows and Linux are attached below.
+            What's new: see CHANGELOG.md in the repository.
             On macOS, an unsigned app opens the first time with right-click → Open; see the README.
           releaseDraft: true
           prerelease: false
