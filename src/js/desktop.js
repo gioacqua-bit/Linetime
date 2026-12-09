@@ -30,6 +30,17 @@
     }
   }
 
+  function bytesToBase64(bytes) {
+    let s = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  function base64ToBytes(b64) {
+    const s = atob(b64), out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+  }
+
   /* Forward slashes work as separators on every system, Windows included. */
   const join = (dir, name) => (dir.endsWith("/") || dir.endsWith("\\") ? dir + name : dir + "/" + name);
   const baseName = p => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
@@ -37,20 +48,31 @@
   class FileHandle {
     constructor(path, name) { this.kind = "file"; this.path = path; this.name = name || baseName(path); }
     async getFile() {
-      const text = await call("fs_read", { path: this.path });
-      const name = this.name;
-      return { name, size: text.length, text: async () => text };
+      const path = this.path, name = this.name;
+      return {
+        name,
+        text: () => call("fs_read", { path }),
+        async arrayBuffer() { return base64ToBytes(await call("fs_read_bytes", { path })).buffer; }
+      };
     }
     async createWritable() {
       const parts = [];
       const path = this.path;
+      let binary = false;
       return {
         async write(data) {
-          if (typeof data === "string") parts.push(data);
-          else if (data && typeof data.text === "function") parts.push(await data.text());
-          else throw new DOMException("Only text can be written", "TypeMismatchError");
+          if (typeof data === "string") parts.push(new TextEncoder().encode(data));
+          else if (data instanceof Blob) { binary = binary || !/^text\//.test(data.type); parts.push(new Uint8Array(await data.arrayBuffer())); }
+          else if (data instanceof ArrayBuffer) { binary = true; parts.push(new Uint8Array(data)); }
+          else if (ArrayBuffer.isView(data)) { binary = true; parts.push(new Uint8Array(data.buffer, data.byteOffset, data.byteLength)); }
+          else throw new DOMException("This kind of data can't be written", "TypeMismatchError");
         },
-        async close() { await call("fs_write", { path, text: parts.join("") }); },
+        async close() {
+          const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+          let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
+          if (binary) await call("fs_write_bytes", { path, data: bytesToBase64(all) });
+          else await call("fs_write", { path, text: new TextDecoder().decode(all) });
+        },
         async abort() { parts.length = 0; }
       };
     }
@@ -97,11 +119,6 @@
     return new DirHandle(picked.path, picked.name);
   };
 
-  function bytesToBase64(bytes) {
-    let s = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return btoa(s);
-  }
 
   async function saveFile(name, data) {
     const blob = data instanceof Blob ? data : new Blob([data], { type: "text/plain;charset=utf-8" });

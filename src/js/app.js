@@ -10,7 +10,7 @@
  */
 "use strict";
 const $ = id => document.getElementById(id);
-const FIELDS = ["title","kind","status","summary","notes","text"];
+const FIELDS = ["title","kind","status","when","summary","notes","text"];
 const STATUS_LABEL = {idea:"Idea", draft:"Draft", revision:"Revision", final:"Final"};
 const COLORS = [["c1","Indigo"],["c2","Amber"],["c3","Stone"],["c4","Green"],["c5","Rose"],["c6","Teal"]];
 const SHAPES = [["disc","Disc"],["ring","Ring"],["diamond","Diamond"],["square","Square"]];
@@ -234,7 +234,7 @@ function makeZip(files){
   const enc=new TextEncoder(), parts=[], central=[]; let offset=0;
   const d=new Date(), time=(d.getHours()<<11)|(d.getMinutes()<<5)|(d.getSeconds()>>1), date=((d.getFullYear()-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate();
   for(const f of files){
-    const name=enc.encode(f.name), data=enc.encode(f.text), crc=crc32(data);
+    const name=enc.encode(f.name), data=f.bytes?f.bytes:enc.encode(f.text), crc=crc32(data);
     const lh=new DataView(new ArrayBuffer(30));
     lh.setUint32(0,0x04034b50,true); lh.setUint16(4,20,true); lh.setUint16(6,0x0800,true); lh.setUint16(10,time,true); lh.setUint16(12,date,true);
     lh.setUint32(14,crc,true); lh.setUint32(18,data.length,true); lh.setUint32(22,data.length,true); lh.setUint16(26,name.length,true);
@@ -265,6 +265,8 @@ function parseMd(src){
       v=block.map(l=>l.slice(Number.isFinite(ind)?ind:0)).join("\n").replace(/\n+$/,"");
     } else if(/^".*"$/.test(v)){ try{ v=JSON.parse(v); }catch(e){ v=v.slice(1,-1); } }
     else if(/^'.*'$/.test(v)) v=v.slice(1,-1).replace(/''/g,"'");
+    else if(/^\[.*\]$/.test(v)){ try{ v=JSON.parse(v); }catch(e){} }
+    else if(/^-?\d+(\.\d+)?$/.test(v)) v=Number(v);
     meta[k]=v;
   }
   return {meta, text:src.slice(m[0].length).replace(/^\n+/,"")};
@@ -274,11 +276,11 @@ function parsePiece(src, id){
   let title=meta.title, body=text;
   if(!title){ const h=body.match(/^#\s+(.+)\n?/); if(h){ title=h[1].trim(); body=body.slice(h[0].length).replace(/^\n+/,""); } }
   return {id, title:title||id.replace(/\.(md|markdown|txt)$/i,""), kind:meta.type||"", status:STATUS_LABEL[meta.status]?meta.status:"draft",
-    summary:meta.summary||"", notes:meta.notes||"", text:body.replace(/\s+$/,"")};
+    when:meta.when||"", summary:meta.summary||"", notes:meta.notes||"", text:body.replace(/\s+$/,"")};
 }
 function serializePiece(p){
   const fm=(k,v)=>{ v=String(v??""); return v.includes("\n") ? `${k}: |-\n`+v.split("\n").map(l=>l?"  "+l:"").join("\n") : `${k}: ${JSON.stringify(v)}`; };
-  return ["---", fm("title",p.title), `type: ${JSON.stringify(p.kind||"")}`, `status: ${p.status||"draft"}`, fm("summary",p.summary), fm("notes",p.notes), "---", "", (p.text||"").replace(/\s+$/,""), ""].join("\n");
+  return ["---", fm("title",p.title), `type: ${JSON.stringify(p.kind||"")}`, `status: ${p.status||"draft"}`, ...(p.when?[fm("when",p.when)]:[]), fm("summary",p.summary), fm("notes",p.notes), "---", "", (p.text||"").replace(/\s+$/,""), ""].join("\n");
 }
 function uniqueId(title, except){
   const base=slug(title); let n=base+".md", i=2;
@@ -286,15 +288,24 @@ function uniqueId(title, except){
   return n;
 }
 function defaultMeta(title, tpl){
-  return {format:"linetime", version:1, title:title||"Untitled project", subtitle:"", author:"",
+  return {format:"linetime", version:2, title:title||"Untitled project", subtitle:"", author:"",
     types:(TEMPLATES[tpl]||TEMPLATES.single).types.map(t=>({...t})),
-    latex:{pieceAs:"chapter",engine:"pdflatex",preamble:"",skipIdeas:true}, order:[]};
+    latex:{pieceAs:"chapter",engine:"pdflatex",preamble:"",skipIdeas:true}, order:[],
+    threads:[{id:"main",title:"Main thread",color:"gold",from:null,into:null}], placement:{}, storyOrder:[], folders:{characters:[],world:[]}};
 }
 function normalizeMeta(m, title){
   const d=defaultMeta(title);
   m={...d,...(m||{})}; m.latex={...d.latex,...(m.latex||{})};
   if(!Array.isArray(m.types)||!m.types.length) m.types=d.types;
   if(!Array.isArray(m.order)) m.order=[];
+  if(!Array.isArray(m.threads)||!m.threads.length) m.threads=d.threads;
+  m.threads=m.threads.filter(t=>t&&t.id).map(t=>({id:String(t.id),title:String(t.title||"Untitled thread"),color:t.color||"gold",from:t.from||null,into:t.into||null}));
+  if(!m.threads.length) m.threads=d.threads;
+  if(!m.placement||typeof m.placement!=="object"||Array.isArray(m.placement)) m.placement={};
+  if(!Array.isArray(m.storyOrder)) m.storyOrder=[];
+  if(!m.folders||typeof m.folders!=="object") m.folders={};
+  for(const k of ["characters","world"]) if(!Array.isArray(m.folders[k])) m.folders[k]=[];
+  m.version=2;
   return m;
 }
 function ordered(list, order){
@@ -327,6 +338,11 @@ function upsertRecent(e){ const i=recents.findIndex(r=>r.key===e.key); if(i<0) r
 
 /* ---------- storage backends ---------- */
 async function writeText(dir, name, text){ const fh=await dir.getFileHandle(name,{create:true}); const w=await fh.createWritable(); await w.write(text); await w.close(); }
+async function subDir(dir, rel, create){ let d=dir; for(const part of rel.split("/").filter(Boolean)) d=await d.getDirectoryHandle(part,{create:!!create}); return d; }
+const notFound=e=>e&&(e.name==="NotFoundError"||e.name==="TypeMismatchError");
+const blobToDataURL=b=>new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=()=>rej(r.error); r.readAsDataURL(b); });
+const IMG_TYPES={png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",gif:"image/gif",webp:"image/webp",svg:"image/svg+xml",avif:"image/avif"};
+function dataURLBytes(u){ const b=atob(u.slice(u.indexOf(",")+1)), out=new Uint8Array(b.length); for(let i=0;i<b.length;i++) out[i]=b.charCodeAt(i); return out; }
 async function scanFolder(dir){
   let meta=null, exists=false;
   try{ const f=await (await dir.getFileHandle("linetime.json")).getFile(); exists=true; meta=JSON.parse(await f.text()); }
@@ -348,7 +364,23 @@ function folderImpl(dir, pd){
     rescan:()=>scanFolder(dir),
     async readRoot(name){ try{ return await (await (await dir.getFileHandle(name)).getFile()).text(); }catch(e){ if(e&&(e.name==="NotFoundError"||e.name==="TypeMismatchError")) return null; throw e; } },
     saveRoot:(name,text)=>writeText(dir, name, text),
-    async rootMd(){ const out=[]; for await (const [n,h] of dir.entries()) if(h.kind==="file"&&/\.md$/i.test(n)) out.push(n); return out; }
+    async rootMd(){ const out=[]; for await (const [n,h] of dir.entries()) if(h.kind==="file"&&/\.md$/i.test(n)) out.push(n); return out; },
+    async listIn(sub){
+      let d; try{ d=await subDir(dir,sub); }catch(e){ if(notFound(e)) return []; throw e; }
+      const out=[]; for await (const [n,h] of d.entries()) if(h.kind==="file"&&/\.md$/i.test(n)&&!n.startsWith(".")) out.push({id:n,text:await (await h.getFile()).text()});
+      return out.sort((a,b)=>a.id.localeCompare(b.id));
+    },
+    saveIn:async(sub,id,text)=>writeText(await subDir(dir,sub,true),id,text),
+    async removeIn(sub,id){ try{ await (await subDir(dir,sub)).removeEntry(id); }catch(e){ if(!notFound(e)) throw e; } },
+    async saveBin(rel,blob){ const parts=rel.split("/"), name=parts.pop(), d=await subDir(dir,parts.join("/"),true); const fh=await d.getFileHandle(name,{create:true}); const w=await fh.createWritable(); await w.write(blob); await w.close(); },
+    async readBin(rel){ const parts=rel.split("/"), name=parts.pop(); const f=await (await (await subDir(dir,parts.join("/"))).getFileHandle(name)).getFile();
+      const ext=(name.split(".").pop()||"").toLowerCase(); return blobToDataURL(new Blob([await f.arrayBuffer()],{type:IMG_TYPES[ext]||"application/octet-stream"})); },
+    async removeBin(rel){ const parts=rel.split("/"), name=parts.pop(); try{ await (await subDir(dir,parts.join("/"))).removeEntry(name); }catch(e){ if(!notFound(e)) throw e; } },
+    async listBin(sub){
+      let d; try{ d=await subDir(dir,sub); }catch(e){ if(notFound(e)) return []; throw e; }
+      const out=[]; for await (const [n,h] of d.entries()) if(h.kind==="file"&&!n.startsWith(".")) out.push({name:n,bytes:new Uint8Array(await (await h.getFile()).arrayBuffer())});
+      return out;
+    }
   };
 }
 function browserImpl(key, rec){
@@ -360,7 +392,14 @@ function browserImpl(key, rec){
     saveMeta:async m=>{ rec.meta=m; await put(); },
     readRoot:async()=>typeof rec.bible==="string"?rec.bible:null,
     saveRoot:async(name,text)=>{ rec.bible=text; await put(); },
-    rootMd:async()=>[]
+    rootMd:async()=>[],
+    listIn:async sub=>Object.entries((rec.coll||{})[sub]||{}).map(([id,text])=>({id,text})).sort((a,b)=>a.id.localeCompare(b.id)),
+    saveIn:async(sub,id,text)=>{ rec.coll=rec.coll||{}; (rec.coll[sub]=rec.coll[sub]||{})[id]=text; await put(); },
+    removeIn:async(sub,id)=>{ if(rec.coll&&rec.coll[sub]) delete rec.coll[sub][id]; await put(); },
+    saveBin:async(rel,blob)=>{ rec.bin=rec.bin||{}; rec.bin[rel]=await blobToDataURL(blob); await put(); },
+    readBin:async rel=>{ const u=(rec.bin||{})[rel]; if(!u) throw new DOMException(rel+" was not found","NotFoundError"); return u; },
+    removeBin:async rel=>{ if(rec.bin) delete rec.bin[rel]; await put(); },
+    listBin:async sub=>Object.entries(rec.bin||{}).filter(([k])=>k.startsWith(sub+"/")&&!k.slice(sub.length+1).includes("/")).map(([k,u])=>({name:k.slice(sub.length+1),bytes:dataURLBytes(u)}))
   };
 }
 
@@ -371,9 +410,11 @@ function storeNoteText(){
   return idb.ok ? "Saved in this browser" : "This browser blocks storage here: changes last only until you close the tab";
 }
 async function setCurrent(c, list){
-  cur=c; pieces=list; popupId=null; activeId=null; draft=null; bibleOpen=false; closeBook();
+  cur=c; pieces=list; popupId=null; activeId=null; draft=null; bibleOpen=false;
+  UNDO=[]; REDO=[]; hlChar=null; solo=null; lmenu=null; bookThread=""; axis="reading";
   document.body.classList.remove("side-open","focus","bible"); $("b-bible").setAttribute("aria-pressed","false");
-  renderBrand(); layout(); $("storeNote").textContent=storeNoteText();
+  renderBrand(); setView("timeline"); $("storeNote").textContent=storeNoteText();
+  if(typeof loadCollections==="function") await loadCollections();
 }
 async function ensurePerm(h){
   try{ if(await h.queryPermission({mode:"readwrite"})==="granted") return true; return (await h.requestPermission({mode:"readwrite"}))==="granted"; }
@@ -429,6 +470,7 @@ async function rescan(){
     const s=await cur.impl.rescan();
     if(JSON.stringify(s.meta)!==JSON.stringify(cur.meta)){ cur.meta=s.meta; renderBrand(); }
     onPieces(s.list);
+    if(typeof reloadCollections==="function") await reloadCollections();
     if(bibleOpen && !saving){
       const t=await cur.impl.readRoot(bibleFile());
       if(t!==null && !dirty() && t.replace(/\s+$/,"")!==draft.text.replace(/\s+$/,"")){ loadBibleText(t); toast("Reloaded: the story bible changed outside Linetime"); }
@@ -446,7 +488,8 @@ function renderBrand(){
   $("f-kind").innerHTML=types().map(t=>`<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("");
   if(draft) $("f-kind").value=typeOf(draft.kind).id;
   $("legend").innerHTML=p&&types().length>1?types().map(t=>`<span>${dotHTML(t)}${esc(t.name)}</span>`).join(""):"";
-  ["b-add","b-import","b-export","b-bible","b-book"].forEach(id=>$(id).disabled=!cur);
+  ["b-add","b-import","b-export","b-bible"].forEach(id=>$(id).disabled=!cur);
+  document.querySelectorAll(".tab[data-view]").forEach(b=>{ if(b.dataset.view!=="timeline") b.disabled=!cur; });
 }
 function renderMenu(){
   const list=[...recents].sort((a,b)=>(a.title||"").localeCompare(b.title||""));
@@ -461,86 +504,336 @@ function toggleMenu(open){
   if(open) m.querySelector("button")?.focus();
 }
 
+/* ---------- threads, story time and undo: model ---------- */
+const PAD = 100, MINW = 165, LANE_H = 172, TOP = 118, TITLES_W = 230;
+const THREAD_COLORS = ["gold","c6","c5","c4","c1","c2","c3"];
+const threads = () => (cur && cur.meta.threads) || [];
+const threadById = id => threads().find(t => t.id === id);
+const threadOf = p => { const id = cur && cur.meta.placement[p.id]; return threadById(id) ? id : (threads()[0] || {}).id; };
+const tcol = t => t && t.color && t.color !== "gold" ? `var(--${t.color})` : "var(--gold)";
+const clone = o => JSON.parse(JSON.stringify(o));
+const nth = n => n + (n % 100 > 10 && n % 100 < 14 ? "th" : ({1:"st",2:"nd",3:"rd"}[n % 10] || "th"));
+/* Keeps the order of `base` for the ids it holds; every other id of `all` follows its predecessor in `all`. */
+function mergeOrder(base, all){
+  const ok = new Set(all), out = [], have = new Set();
+  for (const id of base || []) if (ok.has(id) && !have.has(id)) { out.push(id); have.add(id); }
+  all.forEach((id, i) => {
+    if (have.has(id)) return;
+    let j = -1; for (let k = i - 1; k >= 0; k--) { const q = out.indexOf(all[k]); if (q >= 0) { j = q; break; } }
+    out.splice(j + 1, 0, id); have.add(id);
+  });
+  return out;
+}
+const storyIds = () => mergeOrder(cur.meta.storyOrder, pieces.map(p => p.id));
+const axisIds = () => axis === "story" ? storyIds() : pieces.map(p => p.id);
+function setPlacement(id, tid){ const first = threads()[0]; if (!first || tid === first.id) delete cur.meta.placement[id]; else cur.meta.placement[id] = tid; }
+const piecesIn = (tid, ids) => (ids || axisIds()).map(byId).filter(p => p && threadOf(p) === tid);
+function splitOrigin(t, ids){
+  if (!t.from) return null; const o = byId(t.from), ps = piecesIn(t.id, ids);
+  return o && ps.length && threadOf(o) !== t.id && ids.indexOf(o.id) < ids.indexOf(ps[0].id) ? o : null;
+}
+function joinPoint(t, ids){
+  if (!t.into) return null; const j = byId(t.into), ps = piecesIn(t.id, ids);
+  return j && ps.length && threadOf(j) !== t.id && ids.indexOf(j.id) > ids.indexOf(ps[ps.length - 1].id) ? j : null;
+}
+
+/* Story time is free text ("March 1891", "1891-03-14", "Winter 1890", "Day 3"); this turns it into a sortable key. */
+const MONTHS = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"], SEASONS = {winter:1,spring:4,summer:7,autumn:10,fall:10};
+function whenKey(w){
+  if (!w) return null;
+  const s = w.toLowerCase(), y = s.match(/(-?\d{3,4})\b/);
+  if (!y) { const d = s.match(/\bday\s+(\d+)/); return d ? +d[1] : null; }
+  let m = 0, d = 0; const iso = s.match(/\b(\d{4})-(\d{1,2})(?:-(\d{1,2}))?\b/);
+  if (iso) { m = +iso[2]; d = +(iso[3] || 0); }
+  else {
+    MONTHS.forEach((n, i) => { if (new RegExp("\\b" + n).test(s)) m = i + 1; });
+    for (const k in SEASONS) if (!m && s.includes(k)) m = SEASONS[k];
+    const dm = s.replace(y[0], "").match(/\b(\d{1,2})(st|nd|rd|th)?\b/); if (dm && +dm[1] >= 1 && +dm[1] <= 31) d = +dm[1];
+  }
+  return 1e6 + (+y[1]) * 10000 + m * 100 + d;
+}
+/* Pieces with a date take the dated slots in date order; pieces without a date keep their slots. */
+function arrangedByDates(ids){
+  const slots = [], dated = [];
+  ids.forEach((id, i) => { const k = whenKey(byId(id).when); if (k != null) { slots.push(i); dated.push({id, k, i}); } });
+  dated.sort((a, b) => a.k - b.k || a.i - b.i);
+  const out = ids.slice(); slots.forEach((s, j) => { out[s] = dated[j].id; });
+  return out;
+}
+
+/* Undo and redo cover the timeline's structure: order, story order, threads, placement, story-time labels and deleted pieces. */
+let UNDO = [], REDO = [];
+const pieceCopy = p => { const o = {id:p.id}; FIELDS.forEach(f => o[f] = p[f] ?? ""); return o; };
+function snapTL(){
+  const m = cur.meta;
+  return {order: pieces.map(p => p.id), storyOrder: (m.storyOrder || []).slice(), threads: clone(m.threads), placement: {...m.placement},
+    whens: Object.fromEntries(pieces.map(p => [p.id, p.when || ""]))};
+}
+async function change(label, fn){
+  if (!cur) return false;
+  const before = snapTL(), copies = new Map(pieces.map(p => [p.id, p]));
+  if ((await fn()) === false) return false;
+  const after = snapTL();
+  if (JSON.stringify(before) === JSON.stringify(after)) return false;
+  const deleted = {}; before.order.forEach(id => { if (!after.order.includes(id)) deleted[id] = pieceCopy(copies.get(id)); });
+  UNDO.push({label, before, after, deleted}); if (UNDO.length > 200) UNDO.shift(); REDO = [];
+  renderTbar(); return true;
+}
+function patchDraft(id, field, v){
+  if (!draft || bibleOpen || activeId !== id) return;
+  draft[field] = v; if (field === "when") $("f-when").value = v;
+  const vals = JSON.parse(savedSig); vals[FIELDS.indexOf(field)] = v; savedSig = JSON.stringify(vals);
+  pushHist(); refreshState();
+}
+async function savePieceFile(p){ try { await cur.impl.savePiece(p); return true; } catch (e) { toast(errText(e)); return false; } }
+async function applySnap(e, target, redo){
+  const now = new Set(pieces.map(p => p.id));
+  if (redo) {
+    for (const id of e.before.order) if (!target.order.includes(id) && now.has(id)) {
+      const p = byId(id); e.deleted[id] = pieceCopy(p);
+      if (activeId === id && !bibleOpen) shutSide();
+      try { await cur.impl.removePiece(id); } catch (err) { toast(errText(err)); return false; }
+      pieces = pieces.filter(x => x.id !== id); if (popupId === id) popupId = null;
+    }
+  } else {
+    for (const id of target.order) if (!now.has(id) && e.deleted[id]) {
+      const p = pieceCopy(e.deleted[id]); if (!(await savePieceFile(p))) return false; pieces.push(p);
+    }
+  }
+  for (const p of pieces) {
+    const w = target.whens[p.id];
+    if (w !== undefined && (p.when || "") !== w) { p.when = w; await savePieceFile(p); patchDraft(p.id, "when", w); }
+  }
+  const ids = mergeOrder(target.order, pieces.map(p => p.id));
+  pieces = ids.map(byId);
+  const m = cur.meta; m.order = ids; m.storyOrder = target.storyOrder.slice(); m.threads = clone(target.threads);
+  m.placement = {...target.placement}; for (const id of Object.keys(m.placement)) if (!threadById(m.placement[id])) delete m.placement[id];
+  await saveMeta();
+  return true;
+}
+let undoBusy = false;
+async function undoTL(redo){
+  const from = redo ? REDO : UNDO, to = redo ? UNDO : REDO;
+  if (!cur || undoBusy || !from.length) return;
+  undoBusy = true;
+  const e = from.pop();
+  const ok = await applySnap(e, redo ? e.after : e.before, redo);
+  undoBusy = false;
+  if (ok) to.push(e); else from.push(e);
+  lmenu = null; layout(); if (draft) refreshState(); if (bookOpen) renderBook();
+  if (ok) toast((redo ? "Redone: " : "Undone: ") + e.label);
+}
+function deepRename(x, o, n){
+  if (x === o) return n;
+  if (Array.isArray(x)) return x.map(v => deepRename(v, o, n));
+  if (x && typeof x === "object") { const r = {}; for (const k of Object.keys(x)) r[k === o ? n : k] = deepRename(x[k], o, n); return r; }
+  return x;
+}
+/* A piece's file name changes with its title: every reference to it follows. */
+function renamePieceInMeta(o, n){
+  const m = cur.meta;
+  m.storyOrder = (m.storyOrder || []).map(x => x === o ? n : x);
+  if (m.placement[o]) { m.placement[n] = m.placement[o]; delete m.placement[o]; }
+  m.threads.forEach(t => { if (t.from === o) t.from = n; if (t.into === o) t.into = n; });
+  UNDO = deepRename(UNDO, o, n); REDO = deepRename(REDO, o, n);
+}
+
+/* ---------- views and tabs ---------- */
+let view = "timeline", axis = "reading", hlChar = null, solo = null, lmenu = null, panned = false;
+function setView(v){
+  if (!cur && v !== "timeline") return;
+  view = v; bookOpen = v === "preview";
+  document.querySelectorAll(".tab[data-view]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.view === v)));
+  document.querySelectorAll("main > .view").forEach(s => s.hidden = s.dataset.view !== v);
+  document.body.dataset.view = v;
+  if (v !== "timeline") { hidePopup(); lmenu = null; if (inserting) setInserting(false); }
+  if (v === "timeline") layout();
+  else if (v === "preview") { renderBook(); $("book-main").scrollTop = 0; }
+  else if (typeof drawView === "function") drawView(v);
+}
+function openBook(){ if (!cur) return; setView(bookOpen ? "timeline" : "preview"); }
+function closeBook(){ if (bookOpen) setView("timeline"); }
+
 /* ---------- timeline ---------- */
+let tbarHTML = "";
+function renderTbar(){
+  const bar = $("tbar-dyn");
+  $("tbar").hidden = !cur;
+  if (!cur) { bar.innerHTML = ""; tbarHTML = ""; return; }
+  const story = axis === "story", chars = typeof characterList === "function" ? characterList() : [];
+  if (hlChar && !chars.some(c => c.id === hlChar)) hlChar = null;
+  const u = UNDO[UNDO.length - 1], r = REDO[REDO.length - 1];
+  const html = `<button class="btn" data-ta="newthread" title="Add a parallel thread, for example a story that follows other characters">+ New thread</button>
+    <span class="ur"><button class="icon" data-ta="undo" ${u ? "" : "disabled"} title="${u ? esc("Undo: " + u.label) : "Nothing to undo"} (Ctrl+Z)" aria-label="Undo"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 5 3.5 9l4 4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4 9h7.5a4.5 4.5 0 0 1 0 9H9" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+      <button class="icon" data-ta="redo" ${r ? "" : "disabled"} title="${r ? esc("Redo: " + r.label) : "Nothing to redo"} (Ctrl+Shift+Z)" aria-label="Redo"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 5 4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M16 9H8.5a4.5 4.5 0 0 0 0 9H11" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button></span>
+    <span class="seg2" role="group" aria-label="Layout"><button data-ax="reading" aria-pressed="${!story}" title="Lay the pieces out in the order they are read">Reading order</button><button data-ax="story" aria-pressed="${story}" title="Lay the pieces out in the order the events happen">Story time</button></span>
+    ${story ? `<button class="btn" data-ta="arrange" title="Sort the pieces that have a story-time date into date order">Arrange by dates</button>` : ""}
+    ${chars.length ? `<label class="hlsel">Highlight <select id="hl-sel"><option value="">No character</option>${chars.map(c => `<option value="${esc(c.id)}"${hlChar === c.id ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>` : ""}
+    <span class="sp"></span>
+    <span class="seg2" role="group" aria-label="Spacing"><button id="sp-even" aria-pressed="${spacing === "even"}" title="Equal spacing between pieces">Even</button><button id="sp-len" aria-pressed="${spacing === "length"}" title="Spacing proportional to word count">By length</button></span>`;
+  if (html !== tbarHTML) { bar.innerHTML = html; tbarHTML = html; }
+}
 function layout(){
-  const track=$("track"), inner=$("inner");
-  inner.querySelectorAll(".node,.popup,.empty,.gap,.dropind").forEach(e=>e.remove());
-  const n=pieces.length, H=Math.max(track.clientHeight,420), lineY=Math.round(H*0.42);
-  if(!cur||!n){
-    $("rule").style.display="none"; inner.style.width="100%";
-    const e=document.createElement("div"); e.className="empty";
-    if(cur) e.innerHTML=`<div>This project has no pieces yet.</div><div><button class="btn" data-act="add">Add piece</button> <button class="btn" data-act="import">Import .md files</button></div>`;
+  const track = $("track"), canvas = $("canvas"), titles = $("titles");
+  canvas.querySelectorAll(".node,.popup,.empty,.gap,.dropind,.tnote").forEach(e => e.remove());
+  renderTbar();
+  const T = threads(), multi = T.length > 1, n = pieces.length;
+  $("inner").classList.toggle("multi", !!cur && multi); $("v-timeline").classList.toggle("multi", !!cur && multi);
+  titles.innerHTML = ""; $("lanes").innerHTML = "";
+  if (!cur || (!n && !multi)) {
+    canvas.style.width = "100%"; canvas.style.height = "100%";
+    const e = document.createElement("div"); e.className = "empty";
+    if (cur) e.innerHTML = `<div>This project has no pieces yet.</div><div><button class="btn" data-act="add">Add piece</button> <button class="btn" data-act="import">Import .md files</button></div>`;
     else {
-      const last=[...recents].sort((a,b)=>(b.lastOpened||0)-(a.lastOpened||0))[0];
-      e.innerHTML=(last?`<div>Pick up where you left off.</div><div><button class="btn primary" data-act="reopen" data-key="${esc(last.key)}">Reopen “${esc(last.title||"Untitled project")}”</button></div>`
+      const last = [...recents].sort((a, b) => (b.lastOpened || 0) - (a.lastOpened || 0))[0];
+      e.innerHTML = (last ? `<div>Pick up where you left off.</div><div><button class="btn primary" data-act="reopen" data-key="${esc(last.key)}">Reopen “${esc(last.title || "Untitled project")}”</button></div>`
         : FS ? `<div style="max-width:46ch;line-height:1.5">Linetime keeps each project in a folder on your computer: one Markdown file per piece, plus a linetime.json file for the order and settings.</div>`
              : `<div style="max-width:46ch;line-height:1.5">This browser can’t write to folders, so projects are stored inside the browser. Use Export to keep a copy as files.</div>`)
-        +`<div><button class="btn${last?"":" primary"}" data-act="newproj">New project</button> `
-        +(FS?`<button class="btn" data-act="open">Open project folder</button>`:`<button class="btn" data-act="importdir">Import project folder</button>`)+`</div>`;
+        + `<div><button class="btn${last ? "" : " primary"}" data-act="newproj">New project</button> `
+        + (FS ? `<button class="btn" data-act="open">Open project folder</button>` : `<button class="btn" data-act="importdir">Import project folder</button>`) + `</div>`;
     }
-    inner.append(e); return;
+    canvas.append(e); return;
   }
-  const pad=100, minW=165, avail=Math.max(track.clientWidth-2*pad, n*minW);
+  const ids = axisIds(), story = axis === "story";
+  const tw = multi ? TITLES_W : 0, H = Math.max(track.clientHeight, 420);
+  const avail = Math.max(track.clientWidth - tw - 2 * PAD, Math.max(n, 1) * MINW);
   let widths;
-  if(spacing==="length"){
-    const ws=pieces.map(p=>Math.max(words(p.text),1)), sum=ws.reduce((a,b)=>a+b,0), base=150, extra=Math.max(avail-n*base,0)+n*40;
-    widths=ws.map(w=>base+extra*w/sum);
-  } else widths=pieces.map(()=>avail/n);
-  const total=widths.reduce((a,b)=>a+b,0);
-  inner.style.width=(total+2*pad)+"px";
-  const rule=$("rule"); rule.style.display=""; rule.style.top=lineY+"px"; inner.style.setProperty("--ly",lineY+"px"); rule.style.left=(pad-30)+"px"; rule.style.width=(total+60)+"px";
+  if (spacing === "length" && n) {
+    const ws = ids.map(id => Math.max(words(byId(id).text), 1)), sum = ws.reduce((a, b) => a + b, 0), base = 150, extra = Math.max(avail - n * base, 0) + n * 40;
+    widths = ws.map(w => base + extra * w / sum);
+  } else widths = ids.map(() => avail / Math.max(n, 1));
+  const total = n ? widths.reduce((a, b) => a + b, 0) : avail;
+  const laneY = {}; T.forEach((t, k) => laneY[t.id] = multi ? TOP + k * LANE_H : Math.round(H * 0.42));
+  const CH = multi ? Math.max(H, TOP + (T.length - 1) * LANE_H + 290) : H;
+  canvas.style.width = (total + 2 * PAD) + "px"; canvas.style.height = CH + "px"; titles.style.height = CH + "px";
+  $("inner").style.setProperty("--ly", (multi ? -999 : laneY[T[0].id]) + "px");
+  const colX = {}, bound = [PAD]; let x = PAD;
+  ids.forEach((id, i) => { colX[id] = x + widths[i] / 2; x += widths[i]; bound.push(x); });
+  const hl = hlChar && typeof piecesOfChar === "function" ? new Set(piecesOfChar(hlChar)) : null;
+  const hlName = hl ? ((characterList().find(c => c.id === hlChar) || {}).name || "") : "";
   document.body.classList.toggle("searching", !!query);
-  let x=pad;
-  pieces.forEach((p,i)=>{
-    const cx=x+widths[i]/2; x+=widths[i]; p._x=cx; p._y=lineY;
-    const t=typeOf(p.kind), c=countMatches(p.title+"\n"+p.summary+"\n"+p.text, query), wc=words(p.text);
-    const el=document.createElement("div");
-    el.className=`node sh-${t.shape||"disc"} status-${p.status||"draft"}`+(t.emph?" emph":"")+(p.id===activeId?" active":"")+(query&&!c?" miss":"");
-    el.style.cssText=`left:${cx}px;top:${lineY}px;--c:var(--${t.color||"c1"})`; el.dataset.id=p.id;
-    el.innerHTML=`<div class="ntitle">${esc(p.title||"Untitled")}</div><span class="dot"></span>
-      <div class="nmeta">${wc?wc.toLocaleString("en")+" words":STATUS_LABEL[p.status]||""}${c?`<span class="badge">${c}</span>`:""}</div>
-      <button class="hitbox" aria-label="${esc(p.title||"Untitled")}: show summary"></button>`;
-    inner.append(el);
+  // lanes
+  let svg = "<defs>";
+  T.forEach(t => { svg += `<linearGradient id="lg-${esc(t.id)}" x1="0" x2="1" y1="0" y2="0"><stop offset="0" style="stop-color:${tcol(t)};stop-opacity:0"/><stop offset=".08" style="stop-color:${tcol(t)};stop-opacity:.55"/><stop offset=".5" style="stop-color:${tcol(t)};stop-opacity:.95"/><stop offset=".92" style="stop-color:${tcol(t)};stop-opacity:.55"/><stop offset="1" style="stop-color:${tcol(t)};stop-opacity:0"/></linearGradient>`; });
+  svg += "</defs>";
+  const curve = (x1, y1, x2, y2) => { const k = Math.min(140, (x2 - x1) / 2); return `M${x1} ${y1} C${x1 + k} ${y1},${x2 - k} ${y2},${x2} ${y2}`; };
+  T.forEach(t => {
+    const ps = piecesIn(t.id, ids), y = laneY[t.id], dim = solo && solo !== t.id ? " solo-dim" : "";
+    if (!ps.length) { svg += `<line class="lane empty-lane${dim}" x1="${PAD - 30}" y1="${y}" x2="${total + PAD + 30}" y2="${y}" style="stroke:${tcol(t)}"/>`; return; }
+    const o = splitOrigin(t, ids), j = joinPoint(t, ids), f = colX[ps[0].id], l = colX[ps[ps.length - 1].id];
+    const x1 = o ? f : (multi ? f - 70 : PAD - 30), x2 = j ? l : (multi ? l + 70 : total + PAD + 30);
+    svg += `<g class="${dim}"><rect class="lane" x="${x1}" y="${y - 0.6}" width="${Math.max(x2 - x1, 1)}" height="1.2" fill="url(#lg-${esc(t.id)})"/>`;
+    if (o) svg += `<path class="lane-x" d="${curve(colX[o.id], laneY[threadOf(o)], f, y)}" style="stroke:${tcol(t)}"/>`;
+    if (j) svg += `<path class="lane-x" d="${curve(l, y, colX[j.id], laneY[threadOf(j)])}" style="stroke:${tcol(t)}"/>`;
+    svg += "</g>";
   });
-  let gx=pad;
-  for(let k=0;k<=n;k++){
-    const g=document.createElement("button"); g.className="gap"; g.dataset.at=k;
-    g.style.cssText=`left:${gx}px;top:${lineY}px`;
-    const before=pieces[k], after=pieces[k-1];
-    g.title=before&&after?`Add a piece between “${after.title||"Untitled"}” and “${before.title||"Untitled"}”`:before?"Add a piece at the start":"Add a piece at the end";
-    g.setAttribute("aria-label",g.title); g.innerHTML="<span>+</span>";
-    inner.append(g); if(k<n) gx+=widths[k];
-  }
-  if(popupId && byId(popupId)) showPopup(popupId,false);
+  $("lanes").innerHTML = svg;
+  // nodes
+  pieces.forEach((p, ri) => {
+    const cx = colX[p.id], y = laneY[threadOf(p)]; p._x = cx; p._y = y;
+    const t = typeOf(p.kind), c = countMatches(p.title + "\n" + p.summary + "\n" + p.text, query), wc = words(p.text);
+    const el = document.createElement("div");
+    el.className = `node sh-${t.shape || "disc"} status-${p.status || "draft"}` + (t.emph ? " emph" : "") + (p.id === activeId && !bibleOpen ? " active" : "") + (query && !c ? " miss" : "")
+      + (solo && solo !== threadOf(p) ? " solo-dim" : "") + (hl ? (hl.has(p.id) ? " hl" : " nohl") : "");
+    el.style.cssText = `left:${cx}px;top:${y}px;--c:var(--${t.color || "c1"})`; el.dataset.id = p.id;
+    el.innerHTML = `<div class="ntitle">${esc(p.title || "Untitled")}</div><span class="dot"></span>
+      <div class="nmeta"><span>${wc ? wc.toLocaleString("en") + " words" : STATUS_LABEL[p.status] || ""}${c ? `<span class="badge">${c}</span>` : ""}</span>${p.when ? `<span class="nwhen">${esc(p.when)}</span>` : ""}${story ? `<span class="nread">read ${nth(ri + 1)}</span>` : ""}</div>
+      <button class="hitbox" aria-label="${esc(p.title || "Untitled")}: show summary"></button>`;
+    canvas.append(el);
+  });
+  // insertion points, on every thread
+  T.forEach(t => {
+    const y = laneY[t.id];
+    bound.forEach((gx, k) => {
+      if (!n && k > 0) return;
+      const g = document.createElement("button"); g.className = "gap"; g.dataset.at = k; g.dataset.thread = t.id;
+      g.style.cssText = `left:${n ? gx : PAD + 40}px;top:${y}px`;
+      const before = byId(ids[k]), after = byId(ids[k - 1]), where = multi ? ` in “${t.title}”` : "";
+      g.title = before && after ? `Add a piece${where} between “${after.title || "Untitled"}” and “${before.title || "Untitled"}”` : before ? `Add a piece${where} at the start` : `Add a piece${where} at the end`;
+      g.setAttribute("aria-label", g.title); g.innerHTML = "<span>+</span>";
+      canvas.append(g);
+    });
+  });
+  // thread titles
+  if (multi) T.forEach(t => {
+    const ps = piecesIn(t.id, ids), y = laneY[t.id], wsum = ps.reduce((a, p) => a + words(p.text), 0);
+    const dim = solo && solo !== t.id ? " solo-dim" : "", inHl = hl ? ps.filter(p => hl.has(p.id)).length : 0;
+    const d = document.createElement("div"); d.className = "ltitle" + dim; d.style.top = y + "px";
+    d.innerHTML = `<span class="tdot" style="background:${tcol(t)}"></span><div class="tx">
+      <div class="lt" contenteditable="plaintext-only" spellcheck="false" data-lt="${esc(t.id)}" role="textbox" aria-label="Thread title">${esc(t.title)}</div>
+      <div class="lm">${ps.length} piece${ps.length === 1 ? "" : "s"}${ps.length ? `, ${fmtN(wsum)} words` : ""}${hl ? `<br><span class="hlc" title="${esc(hlName)} appears in ${inHl} of the ${ps.length} pieces of this thread">${esc(hlName)}: ${inHl} of ${ps.length}</span>` : ""}</div></div>
+      <button class="lb" data-lmenu="${esc(t.id)}" aria-haspopup="menu" aria-expanded="${lmenu === t.id}" aria-label="Thread options for ${esc(t.title)}" title="Thread options">⋯</button>`;
+    titles.append(d);
+    if (lmenu === t.id) titles.append(threadMenu(t, ids, y));
+  });
+  if (!multi && lmenu) lmenu = null;
+  if (popupId && byId(popupId)) showPopup(popupId, false);
 }
-function showPopup(id, scroll=true){
-  popupId=id; const p=byId(id); if(!p) return;
-  $("inner").querySelectorAll(".popup").forEach(e=>e.remove());
-  const el=document.createElement("div"); el.className="popup"; el.tabIndex=0; el.setAttribute("role","button");
-  el.setAttribute("aria-label","Open the full text of "+(p.title||"Untitled"));
-  const wc=words(p.text), meta=[types().length>1?typeOf(p.kind).name:"", (STATUS_LABEL[p.status]||"").toLowerCase(), wc?wc.toLocaleString("en")+" words":""].filter(Boolean);
-  if(meta.length) meta[0]=meta[0][0].toUpperCase()+meta[0].slice(1);
-  el.innerHTML=`<h2>${esc(p.title||"Untitled")}</h2><div class="k">${esc(meta.join(", "))}</div>
-    <p>${esc(p.summary||"No summary yet.")}</p>
+function threadMenu(t, ids, y){
+  const o = splitOrigin(t, ids), j = joinPoint(t, ids), T = threads();
+  const rel = [o ? `splits from “${esc(threadById(threadOf(o)).title)}” after “${esc(o.title)}”` : "", j ? `joins “${esc(threadById(threadOf(j)).title)}” at “${esc(j.title)}”` : ""].filter(Boolean).join(", and ");
+  const m = document.createElement("div"); m.className = "lmenu"; m.setAttribute("role", "menu"); m.style.top = (y + 22) + "px";
+  m.innerHTML = (rel ? `<div class="lrel">This thread ${rel}.</div><hr>` : "")
+    + `<button role="menuitem" data-la="rename">Rename thread</button>
+      <div class="swatches" role="group" aria-label="Thread color">${THREAD_COLORS.map(c => `<button data-color="${c}" aria-pressed="${(t.color || "gold") === c}" aria-label="Color ${c === "gold" ? "gold" : (COLORS.find(x => x[0] === c) || [, c])[1]}" style="background:${c === "gold" ? "var(--gold)" : `var(--${c})`}"></button>`).join("")}</div>
+      <button role="menuitem" data-la="solo">${solo === t.id ? "Show all threads" : "Show only this thread"}</button>
+      <button role="menuitem" data-la="read">Read this thread in Preview</button>
+      ${o ? `<button role="menuitem" data-la="unfrom">Detach from “${esc(threadById(threadOf(o)).title)}”</button>` : ""}
+      ${j ? `<button role="menuitem" data-la="uninto">Stop joining “${esc(threadById(threadOf(j)).title)}”</button>` : ""}
+      <button role="menuitem" data-la="up" ${T[0] === t ? "disabled" : ""}>Move thread up</button>
+      <button role="menuitem" data-la="down" ${T[T.length - 1] === t ? "disabled" : ""}>Move thread down</button>
+      <hr><button role="menuitem" class="danger" data-la="remove">Remove thread (keep its pieces)</button>`;
+  m.dataset.thread = t.id;
+  return m;
+}
+function showPopup(id, scroll = true){
+  popupId = id; const p = byId(id); if (!p) return;
+  $("canvas").querySelectorAll(".popup").forEach(e => e.remove());
+  const ids = axisIds(), k = ids.indexOf(id), T = threads(), multi = T.length > 1, story = axis === "story";
+  const wc = words(p.text), meta = [types().length > 1 ? typeOf(p.kind).name : "", (STATUS_LABEL[p.status] || "").toLowerCase(), wc ? wc.toLocaleString("en") + " words" : ""].filter(Boolean);
+  if (meta.length) meta[0] = meta[0][0].toUpperCase() + meta[0].slice(1);
+  const ri = pieces.indexOf(p), si = storyIds().indexOf(id);
+  const order = `${nth(ri + 1)} in reading order` + (p.when || (cur.meta.storyOrder || []).length ? `, ${nth(si + 1)} in story time` : "");
+  const chars = typeof charsOfPiece === "function" ? charsOfPiece(id) : [], ideas = typeof ideasOfPiece === "function" ? ideasOfPiece(id) : [];
+  const tid = threadOf(p), later = piecesIn(tid, ids).filter(q => ids.indexOf(q.id) > k);
+  const joinable = T.filter(t => t.id !== tid && piecesIn(t.id, ids).some(q => ids.indexOf(q.id) < k));
+  const el = document.createElement("div"); el.className = "popup"; el.setAttribute("role", "dialog"); el.setAttribute("aria-label", p.title || "Untitled");
+  el.innerHTML = `<h2>${esc(p.title || "Untitled")}</h2><div class="k">${esc(meta.join(", "))}${meta.length ? ". " : ""}${order}.</div>
+    <p>${esc(p.summary || "No summary yet.")}</p>
+    ${chars.length ? `<div class="rel"><span>Characters</span>${chars.map(c => `<button class="chip${hlChar === c.id ? " on" : ""}" data-hlc="${esc(c.id)}" title="Highlight every piece with ${esc(c.name)}">${esc(c.name)}</button>`).join("")}</div>` : ""}
+    ${ideas.length ? `<div class="rel"><span>Ideas</span>${ideas.map(d => `<button class="chip" data-idea="${esc(d.id)}" title="Show this idea in the brainstorm">${esc(d.title)}</button>`).join("")}</div>` : ""}
+    <div class="prow"><label>Story time <input class="when" data-when="${esc(id)}" value="${esc(p.when || "")}" placeholder="March 1891, Day 3…" spellcheck="false"></label>
+      ${multi ? `<label>Thread <select data-pthread="${esc(id)}">${T.map(t => `<option value="${esc(t.id)}"${t.id === tid ? " selected" : ""}>${esc(t.title)}</option>`).join("")}</select></label>` : ""}</div>
+    <div class="prow"><button class="sbtn" data-split="${esc(id)}" ${later.length ? "" : `disabled title="No later pieces in this thread"`}>Split thread here</button>
+      ${multi ? `<button class="sbtn" data-join="${esc(id)}" ${joinable.length ? "" : `disabled title="No other thread reaches this point"`}>Join a thread here</button>` : ""}</div>
     <div class="pact"><button data-pa="open" class="go">Open the full text</button><span class="sp"></span>
-      <button data-pa="left" ${pieces[0]&&pieces[0].id===id?"disabled":""} title="Move earlier (Alt+←)" aria-label="Move earlier"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button>
-      <button data-pa="right" ${pieces.length&&pieces[pieces.length-1].id===id?"disabled":""} title="Move later (Alt+→)" aria-label="Move later"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button>
+      <button data-pa="left" ${k === 0 ? "disabled" : ""} title="Earlier in ${story ? "story time" : "reading order"} (Alt+←)" aria-label="Move earlier"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button>
+      <button data-pa="right" ${k === ids.length - 1 ? "disabled" : ""} title="Later in ${story ? "story time" : "reading order"} (Alt+→)" aria-label="Move later"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button>
       <button data-pa="del" class="del" title="Delete this piece (Delete)" aria-label="Delete this piece"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5" fill="none" stroke="currentColor" stroke-width="1.3"/></svg></button></div>`;
-  const inner=$("inner"), w=320, left=Math.min(Math.max(p._x-w/2,12), inner.scrollWidth-w-12);
-  el.style.left=left+"px"; el.style.top=(p._y+52)+"px"; el.style.setProperty("--tip",(p._x-left-1)+"px"); inner.append(el);
-  if(scroll){ const tr=$("track"); if(left<tr.scrollLeft||left+w>tr.scrollLeft+tr.clientWidth) tr.scrollTo({left:Math.max(p._x-tr.clientWidth/2,0),behavior:"smooth"}); }
+  const canvas = $("canvas"), w = 350, left = Math.min(Math.max(p._x - w / 2, 12), canvas.offsetWidth - w - 12);
+  el.style.left = left + "px"; el.style.top = (p._y + 64) + "px"; el.style.setProperty("--tip", (p._x - left - 1) + "px"); canvas.append(el);
+  if (scroll) {
+    const tr = $("track"), tw = threads().length > 1 ? TITLES_W : 0, vis = tr.clientWidth - tw;
+    if (left < tr.scrollLeft || left + w > tr.scrollLeft + vis) tr.scrollTo({left: Math.max(p._x - vis / 2, 0), behavior: "smooth"});
+    const bottom = p._y + 64 + el.offsetHeight + 20;
+    if (bottom > tr.scrollTop + tr.clientHeight) tr.scrollTo({top: bottom - tr.clientHeight, behavior: "smooth"});
+  }
 }
-function hidePopup(){ popupId=null; $("inner").querySelectorAll(".popup").forEach(e=>e.remove()); }
+function hidePopup(){ popupId = null; $("canvas").querySelectorAll(".popup").forEach(e => e.remove()); }
+function focusThreadTitle(id){
+  const el = $("titles").querySelector(`[data-lt="${CSS.escape(id)}"]`); if (!el) return;
+  el.focus(); const r = document.createRange(); r.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+}
 
 /* ---------- sidebar & editor ---------- */
 const dirty = () => !!draft && sig(draft)!==savedSig;
 function fillFields(){
-  $("f-title").value=draft.title||""; $("f-kind").value=typeOf(draft.kind).id; $("f-status").value=draft.status||"draft";
+  $("f-title").value=draft.title||""; $("f-kind").value=typeOf(draft.kind).id; $("f-status").value=draft.status||"draft"; $("f-when").value=draft.when||"";
   $("f-summary").value=draft.summary||""; $("f-notes").value=draft.notes||""; $("f-text").value=draft.text||"";
   $("f-title").readOnly=bibleOpen;
 }
 function readFields(){
-  draft.title=$("f-title").value; draft.kind=$("f-kind").value; draft.status=$("f-status").value;
+  draft.title=$("f-title").value; draft.kind=$("f-kind").value; draft.status=$("f-status").value; draft.when=$("f-when").value;
   draft.summary=$("f-summary").value; draft.notes=$("f-notes").value; draft.text=$("f-text").value;
 }
 function refreshState(msg, cls){
@@ -552,8 +845,9 @@ function refreshState(msg, cls){
   $("b-save").disabled=!dirty()||saving;
   $("b-undo").disabled=hi<=0; $("b-redo").disabled=hi>=hist.length-1;
   updateWc();
-  const i=pieces.findIndex(p=>p.id===activeId);
-  $("b-left").disabled=i<=0; $("b-right").disabled=i<0||i>=pieces.length-1;
+  const ids=cur?axisIds():[], i=ids.indexOf(activeId);
+  $("b-left").disabled=i<=0; $("b-right").disabled=i<0||i>=ids.length-1;
+  $("b-left").textContent=axis==="story"?"Earlier in story time":"Move earlier"; $("b-right").textContent=axis==="story"?"Later in story time":"Move later";
   $("f-file").textContent=cur&&cur.source==="folder"&&!bibleOpen?`File: pieces/${draft.id}`:"";
   $("f-src").textContent=bibleOpen?(cur.source==="folder"?bibleFile()+(bibleExists?"":" (created when you save)"):""):"";
 }
@@ -601,10 +895,10 @@ async function openSide(id){
   if(draft && (bibleOpen || activeId!==id) && !(await confirmLeave(bibleOpen?"Open this piece":"Open another piece"))) return;
   const p=byId(id); if(!p) return;
   if(bibleOpen) shutSide();
-  closeBook();
   hidePopup(); activeId=id; loadDraft(p);
   document.body.classList.add("side-open"); layout();
-  requestAnimationFrame(()=>{ const tr=$("track"); tr.scrollTo({left:Math.max(p._x-tr.clientWidth/2,0),behavior:"smooth"}); });
+  if(view==="timeline") requestAnimationFrame(()=>{ const tr=$("track"); tr.scrollTo({left:Math.max(p._x-tr.clientWidth/2,0),behavior:"smooth"}); });
+  if(bookOpen) renderBook();
 }
 function shutSide(){ activeId=null; draft=null; bibleOpen=false; setFocus(false); document.body.classList.remove("side-open","bible"); $("b-bible").setAttribute("aria-pressed","false"); }
 async function closeSide(){
@@ -622,47 +916,51 @@ async function openBible(){
   if(bibleOpen){ await closeSide(); return; }
   if(draft && !(await confirmLeave("Open the story bible"))) return;
   let t; try{ t=await cur.impl.readRoot(bibleFile()); }catch(e){ toast(errText(e).replace(/^Not saved: /,"")); return; }
-  shutSide(); hidePopup(); closeBook();
+  shutSide(); hidePopup();
   bibleOpen=true; bibleExists=t!==null;
   document.body.classList.add("side-open","bible"); $("b-bible").setAttribute("aria-pressed","true");
   loadBibleText(t); layout();
   if(mode==="edit") $("f-text").focus();
 }
-function bookList(){
-  return pieces.map(p=>(draft && !bibleOpen && p.id===activeId) ? {...p, ...draft, id:p.id} : p);
+let bookThread = "", bookAxis = "reading";
+/* The pieces for Preview and export: the open piece's unsaved changes included, filtered by thread, in reading or story order. */
+function bookList(thread, ax){
+  const live = p => (draft && !bibleOpen && p.id === activeId) ? {...p, ...draft, id: p.id} : p;
+  const ids = ax === "story" ? storyIds() : pieces.map(p => p.id);
+  return ids.map(byId).filter(p => p && (!thread || threadOf(p) === thread)).map(live);
 }
+function threadLabel(p, withWhen){ const t = threadById(threadOf(p)); return [threads().length > 1 && t ? t.title : "", withWhen && p.when ? p.when : ""].filter(Boolean).join(", "); }
 function renderBook(){
-  if(!cur) return;
-  const all=bookList(), list=all.filter(p=>bookIdeas||p.status!=="idea");
-  const wc=list.map(p=>words(p.text)), total=wc.reduce((a,b)=>a+b,0), max=Math.max(1,...wc);
-  const multi=types().length>1;
-  const byType=types().map(t=>({t, n:list.reduce((a,p,i)=>a+(typeOf(p.kind).id===t.id?wc[i]:0),0)}));
-  const hidden=all.length-list.length;
-  $("book-toc").innerHTML=`<div class="bk-total">${fmtN(total)}<small>words in ${list.length} piece${list.length===1?"":"s"}, ${readMin(total)} reading</small></div>`
-    +(multi?`<div class="bk-types">${byType.map(x=>`<div>${dotHTML(x.t)}<span>${esc(x.t.name)}</span><b>${fmtN(x.n)}</b></div>`).join("")}</div>`:"")
-    +`<label class="bk-opt"><input type="checkbox" id="bk-ideas" ${bookIdeas?"checked":""}> Include pieces with status Idea${hidden&&!bookIdeas?` (${hidden})`:""}</label>`
-    +`<div class="bk-label">Contents</div>`
-    +list.map((p,i)=>{ const t=typeOf(p.kind); return `<button class="toc-i${t.emph?" emph":""}${p.status==="idea"?" idea":""}" data-bk="${i}" style="--c:var(--${t.color||"c1"})"><span class="n">${String(i+1).padStart(2,"0")}</span><span class="t">${esc(p.title||"Untitled")}</span><span class="w">${fmtN(wc[i])}</span><span class="bar"><i style="width:${(100*wc[i]/max).toFixed(1)}%"></i></span></button>`; }).join("");
-  const unsaved=draft && !bibleOpen && dirty() && list.some(p=>p.id===activeId);
-  const main=$("book-main"), y=main.scrollTop;
-  main.innerHTML=(unsaved?`<div class="bk-note">Includes unsaved changes to “${esc(draft.title||"Untitled")}”.</div>`:"")
-    +(list.length?list.map((p,i)=>{ const t=typeOf(p.kind); return (i?`<div class="bk-orn" aria-hidden="true"><span></span></div>`:"")
-      +`<article class="bk-art" id="bk-${i}" style="--c:var(--${t.color||"c1"})"><div class="bk-head">${multi?`<div class="bk-kind">${esc(t.name)}</div>`:""}<h1>${esc(p.title||"Untitled")}</h1>`
-      +`<div class="bk-meta">${fmtN(wc[i])} words, ${(STATUS_LABEL[p.status]||"").toLowerCase()}<button data-edit="${esc(p.id)}">Edit</button></div></div>`
-      +(p.text&&p.text.trim()?`<div class="prose">${md(p.text)}</div>`:`<p class="bk-empty">No text yet.</p>`)+`</article>`; }).join("")
-      :`<p class="bk-empty">No pieces to show.</p>`);
+  if (!cur) return;
+  if (bookThread && !threadById(bookThread)) bookThread = "";
+  const T = threads(), multi = T.length > 1, story = bookAxis === "story";
+  const all = bookList(bookThread, bookAxis), list = all.filter(p => bookIdeas || p.status !== "idea");
+  const wc = list.map(p => words(p.text)), total = wc.reduce((a, b) => a + b, 0), max = Math.max(1, ...wc);
+  const mt = types().length > 1;
+  const byType = types().map(t => ({t, n: list.reduce((a, p, i) => a + (typeOf(p.kind).id === t.id ? wc[i] : 0), 0)}));
+  const hidden = all.length - list.length, tsel = bookThread && threadById(bookThread);
+  $("book-toc").innerHTML = `<div class="bk-sel">${multi ? `<label>Thread <select id="bk-thread"><option value="">All threads</option>${T.map(t => `<option value="${esc(t.id)}"${t.id === bookThread ? " selected" : ""}>${esc(t.title)}</option>`).join("")}</select></label>` : ""}
+      <label>Order <select id="bk-axis"><option value="reading"${story ? "" : " selected"}>Reading order</option><option value="story"${story ? " selected" : ""}>Story time</option></select></label></div>`
+    + `<div class="bk-total">${fmtN(total)}<small>words in ${list.length} piece${list.length === 1 ? "" : "s"}${tsel ? ` of “${esc(tsel.title)}”` : ""}, ${readMin(total)} reading</small></div>`
+    + (mt ? `<div class="bk-types">${byType.map(x => `<div>${dotHTML(x.t)}<span>${esc(x.t.name)}</span><b>${fmtN(x.n)}</b></div>`).join("")}</div>` : "")
+    + `<label class="bk-opt"><input type="checkbox" id="bk-ideas" ${bookIdeas ? "checked" : ""}> Include pieces with status Idea${hidden && !bookIdeas ? ` (${hidden})` : ""}</label>`
+    + `<div class="bk-label">Contents</div>`
+    + list.map((p, i) => { const t = typeOf(p.kind), th = threadById(threadOf(p)), lab = threadLabel(p, story);
+        return `<button class="toc-i${t.emph ? " emph" : ""}${p.status === "idea" ? " idea" : ""}" data-bk="${i}" style="--c:var(--${t.color || "c1"})"><span class="n">${String(i + 1).padStart(2, "0")}</span><span class="t">${esc(p.title || "Untitled")}</span><span class="w">${fmtN(wc[i])}</span>`
+          + (lab ? `<span class="th">${multi ? `<i style="background:${tcol(th)}"></i>` : ""}${esc(lab)}</span>` : "")
+          + `<span class="bar"><i style="width:${(100 * wc[i] / max).toFixed(1)}%"></i></span></button>`; }).join("")
+    + `<button class="btn bk-exp" id="bk-export">Export ${tsel ? "this thread" : "the project"}…</button>`;
+  const unsaved = draft && !bibleOpen && dirty() && list.some(p => p.id === activeId);
+  const main = $("book-main"), y = main.scrollTop;
+  main.innerHTML = (unsaved ? `<div class="bk-note">Includes unsaved changes to “${esc(draft.title || "Untitled")}”.</div>` : "")
+    + (list.length ? list.map((p, i) => { const t = typeOf(p.kind), th = threadById(threadOf(p)), lab = threadLabel(p, true);
+        return (i ? `<div class="bk-orn" aria-hidden="true"><span></span></div>` : "")
+        + `<article class="bk-art" id="bk-${i}" style="--c:var(--${t.color || "c1"})"><div class="bk-head">${mt || lab ? `<div class="bk-kind">${mt ? `<span>${esc(t.name)}</span>` : ""}${lab ? `<span class="bk-thr">${multi ? `<i style="background:${tcol(th)}"></i>` : ""}${esc(lab)}</span>` : ""}</div>` : ""}<h1>${esc(p.title || "Untitled")}</h1>`
+        + `<div class="bk-meta">${fmtN(wc[i])} words, ${(STATUS_LABEL[p.status] || "").toLowerCase()}<button data-edit="${esc(p.id)}">Edit</button></div></div>`
+        + (p.text && p.text.trim() ? `<div class="prose">${md(p.text)}</div>` : `<p class="bk-empty">No text yet.</p>`) + `</article>`; }).join("")
+      : `<p class="bk-empty">${tsel ? "This thread has no pieces to show." : "No pieces to show."}</p>`);
   highlight(main, query);
-  main.scrollTop=y;
-}
-function openBook(){
-  if(!cur) return;
-  if(bookOpen){ closeBook(); return; }
-  hidePopup(); bookOpen=true; renderBook();
-  $("book").hidden=false; $("b-book").setAttribute("aria-pressed","true"); $("book-main").scrollTop=0;
-}
-function closeBook(){
-  if(!bookOpen) return;
-  bookOpen=false; $("book").hidden=true; $("b-book").setAttribute("aria-pressed","false");
+  main.scrollTop = y;
 }
 function setMode(m){
   mode=m; $("m-edit").setAttribute("aria-pressed",m==="edit"); $("m-prev").setAttribute("aria-pressed",m==="preview");
@@ -692,94 +990,256 @@ async function save(){
     if(newIdv!==oldId){
       try{ await cur.impl.removePiece(oldId); }catch(e){}
       cur.meta.order=pieces.map(x=>x.id===oldId?newIdv:x.id);
+      renamePieceInMeta(oldId,newIdv);
       await cur.impl.saveMeta(cur.meta);
+      if(typeof renamePieceRefs==="function") await renamePieceRefs(oldId,newIdv);
       activeId=newIdv; draft.id=newIdv;
     }
     const i=pieces.findIndex(x=>x.id===oldId); if(i>=0) pieces[i]=p;
     savedSig=sig(draft); savedTitle=draft.title; savedWords=words(draft.text); saving=false; refreshState(); layout(); rescan.last=Date.now();
     if(bookOpen) renderBook();
+    if(typeof drawView==="function"&&view!=="timeline"&&view!=="preview") drawView(view);
     return true;
   }catch(e){ saving=false; refreshState(errText(e),"err"); return false; }
 }
 
 /* ---------- piece operations ---------- */
 function setInserting(on){
-  inserting=on; document.body.classList.toggle("inserting",on); $("insbar").hidden=!on;
-  $("b-add").setAttribute("aria-pressed",String(on));
-  if(on){ hidePopup(); closeBook(); }
+  inserting = on; document.body.classList.toggle("inserting", on); $("insbar").hidden = !on;
+  $("b-add").setAttribute("aria-pressed", String(on));
+  if (on) { if (view !== "timeline") setView("timeline"); hidePopup(); }
 }
 async function addPiece(){
-  if(!cur) return;
-  if(!pieces.length){ await addPieceAt(0); return; }
+  if (!cur) return;
+  if (!pieces.length && threads().length < 2) { await addPieceAt(0); return; }
   setInserting(!inserting);
 }
-async function addPieceAt(at){
-  if(!cur) return;
+/* `at` is a position in the current layout (reading order or story time); `tid` is the thread. */
+async function addPieceAt(at, tid){
+  if (!cur) return;
   setInserting(false);
-  if(draft && !(await confirmLeave("Add a piece"))) return;
-  at=Math.max(0,Math.min(at,pieces.length));
-  const a=pieces[at-1]||pieces[at];
-  const p={id:uniqueId("untitled"),title:"Untitled",kind:a?typeOf(a.kind).id:types()[0].id,status:"idea",summary:"",notes:"",text:""};
-  try{ await cur.impl.savePiece(p); }catch(e){ toast(errText(e)); return; }
-  pieces.splice(at,0,p); cur.meta.order=pieces.map(x=>x.id); await saveMeta();
-  if(bookOpen) renderBook();
+  if (draft && !(await confirmLeave("Add a piece"))) return;
+  const ids = axisIds(); at = Math.max(0, Math.min(at, ids.length));
+  tid = threadById(tid) ? tid : threads()[0].id;
+  const a = byId(ids[at - 1]) || byId(ids[at]);
+  const p = {id: uniqueId("untitled"), title: "Untitled", kind: a ? typeOf(a.kind).id : types()[0].id, status: "idea", when: "", summary: "", notes: "", text: ""};
+  try { await cur.impl.savePiece(p); } catch (e) { toast(errText(e)); return; }
+  if (axis === "story") {
+    const prev = at > 0 ? pieces.indexOf(byId(ids[at - 1])) + 1 : 0;
+    const so = ids.slice(); so.splice(at, 0, p.id); cur.meta.storyOrder = so;
+    pieces.splice(prev, 0, p);
+  } else {
+    pieces.splice(at, 0, p);
+    if ((cur.meta.storyOrder || []).length) cur.meta.storyOrder = mergeOrder(cur.meta.storyOrder, pieces.map(x => x.id));
+  }
+  setPlacement(p.id, tid);
+  cur.meta.order = pieces.map(x => x.id); await saveMeta();
+  if (bookOpen) renderBook();
   shutSide(); await openSide(p.id);
-  $("details").hidden=false; $("b-details").setAttribute("aria-expanded","true");
+  $("details").hidden = false; $("b-details").setAttribute("aria-expanded", "true");
   $("f-title").select();
 }
-async function movePiece(id, to){
-  const from=pieces.findIndex(p=>p.id===id); if(from<0) return;
-  to=Math.max(0,Math.min(to,pieces.length-1)); if(to===from){ layout(); return; }
-  const [p]=pieces.splice(from,1); pieces.splice(to,0,p);
-  cur.meta.order=pieces.map(x=>x.id); await saveMeta(); layout();
-  if(draft) refreshState(); if(bookOpen) renderBook();
+/* Moves a piece to position `to` of the current layout's order and, optionally, to another thread. */
+async function movePiece(id, to, tid){
+  const ids = axisIds(), from = ids.indexOf(id), p = byId(id); if (from < 0) return;
+  const old = threadOf(p); tid = threadById(tid) ? tid : old;
+  to = Math.max(0, Math.min(to, ids.length - 1));
+  if (to === from && tid === old) { layout(); return; }
+  await change(tid !== old ? `Move “${p.title || "Untitled"}” to “${threadById(tid).title}”` : `Move “${p.title || "Untitled"}”`, async () => {
+    const rest = ids.filter(x => x !== id); rest.splice(to, 0, id);
+    if (axis === "story") cur.meta.storyOrder = rest;
+    else { pieces = rest.map(byId); cur.meta.order = rest; }
+    setPlacement(id, tid);
+    await saveMeta();
+  });
+  layout(); if (draft) refreshState(); if (bookOpen) renderBook();
 }
 async function move(dir){
-  const i=pieces.findIndex(p=>p.id===activeId); if(i<0) return;
-  await movePiece(activeId, i+dir);
+  const i = axisIds().indexOf(activeId); if (i < 0) return;
+  await movePiece(activeId, i + dir);
 }
 async function deletePiece(id){
-  const p=byId(id); if(!p||!cur) return;
-  const isOpen=!bibleOpen && activeId===id;
-  const where=cur.source==="folder"?` The file pieces/${id} will be deleted from the folder.`:"";
-  const unsaved=isOpen&&dirty()?" It also has unsaved changes.":"";
-  const c=await ask(`Delete “${(isOpen?draft.title:p.title)||"Untitled"}” and its text?${where}${unsaved} This can’t be undone.`,[["del","Delete piece","danger"],["cancel","Cancel"]]);
-  if(c!=="del") return;
-  try{ await cur.impl.removePiece(id); }catch(e){ toast(errText(e)); return; }
-  pieces=pieces.filter(x=>x.id!==id); cur.meta.order=pieces.map(x=>x.id); await saveMeta();
-  if(isOpen) shutSide();
-  if(popupId===id) popupId=null;
-  layout(); if(bookOpen) renderBook(); toast("Piece deleted");
+  const p = byId(id); if (!p || !cur) return;
+  const isOpen = !bibleOpen && activeId === id;
+  const where = cur.source === "folder" ? ` The file pieces/${id} will be deleted from the folder.` : "";
+  const unsaved = isOpen && dirty() ? " Its unsaved changes will be lost." : "";
+  const c = await ask(`Delete “${(isOpen ? draft.title : p.title) || "Untitled"}” and its text?${where}${unsaved} You can undo this on the timeline (Ctrl+Z).`, [["del", "Delete piece", "danger"], ["cancel", "Cancel"]]);
+  if (c !== "del") return;
+  const ok = await change(`Delete “${p.title || "Untitled"}”`, async () => {
+    try { await cur.impl.removePiece(id); } catch (e) { toast(errText(e)); return false; }
+    pieces = pieces.filter(x => x.id !== id); cur.meta.order = pieces.map(x => x.id);
+    cur.meta.storyOrder = (cur.meta.storyOrder || []).filter(x => x !== id); delete cur.meta.placement[id];
+    await saveMeta();
+  });
+  if (!ok) return;
+  if (isOpen) shutSide();
+  if (popupId === id) popupId = null;
+  layout(); if (bookOpen) renderBook(); toast("Piece deleted. Ctrl+Z on the timeline brings it back.");
 }
-async function delPiece(){ if(activeId) await deletePiece(activeId); }
+async function delPiece(){ if (activeId) await deletePiece(activeId); }
+async function setWhen(id, v){
+  const p = byId(id); if (!p) return; v = v.trim();
+  if ((p.when || "") === v) return;
+  await change(`Story time of “${p.title || "Untitled"}”`, async () => {
+    p.when = v; if (!(await savePieceFile(p))) return false;
+    patchDraft(id, "when", v);
+  });
+  layout(); if (bookOpen) renderBook();
+}
 
-/* ---------- dragging nodes to reorder ---------- */
-function dragMove(e){
-  if(!drag) return;
-  if(!drag.started){
-    if(Math.abs(e.clientX-drag.x0)<6) return;
-    drag.started=true; hidePopup(); document.body.classList.add("dragging"); drag.el.classList.add("lifted");
-    drag.ind=document.createElement("div"); drag.ind.className="dropind"; drag.ind.style.top=drag.y+"px"; $("inner").append(drag.ind);
+/* ---------- threads ---------- */
+async function newThread(){
+  if (!cur) return;
+  const T = threads(), used = new Set(T.map(t => t.color));
+  const t = {id: newId("t"), title: "New thread", color: THREAD_COLORS.find(c => !used.has(c)) || THREAD_COLORS[T.length % THREAD_COLORS.length], from: null, into: null};
+  if (T.length === 1 && T[0].title === "Main thread") T[0].title = cur.meta.title || "Main thread";
+  await change("New thread", async () => { cur.meta.threads.push(t); await saveMeta(); });
+  layout(); if (bookOpen) renderBook();
+  focusThreadTitle(t.id);
+  toast("New thread added. Click a + on its line to add a piece, or drag pieces onto it.");
+}
+async function threadAction(a, tid){
+  const t = threadById(tid); if (!t) return;
+  const T = threads(), k = T.indexOf(t), title = t.title;
+  lmenu = null;
+  if (a === "rename") { layout(); focusThreadTitle(tid); return; }
+  if (a === "solo") { solo = solo === tid ? null : tid; layout(); return; }
+  if (a === "read") { bookThread = tid; setView("preview"); return; }
+  if (a === "unfrom") await change(`Detach “${title}”`, async () => { t.from = null; await saveMeta(); });
+  if (a === "uninto") await change(`Stop joining “${title}”`, async () => { t.into = null; await saveMeta(); });
+  if (a === "up" || a === "down") {
+    const j = a === "up" ? k - 1 : k + 1; if (j < 0 || j >= T.length) return;
+    await change(`Move “${title}” ${a}`, async () => {
+      const first = T[0].id;
+      pieces.forEach(p => { if (!cur.meta.placement[p.id]) cur.meta.placement[p.id] = first; });
+      [T[k], T[j]] = [T[j], T[k]];
+      pieces.forEach(p => setPlacement(p.id, cur.meta.placement[p.id]));
+      await saveMeta();
+    });
   }
-  const r=$("inner").getBoundingClientRect(), x=e.clientX-r.left;
-  drag.el.style.left=x+"px";
-  const others=pieces.filter(p=>p.id!==drag.id), to=others.filter(p=>p._x<x).length;
-  drag.to=to;
-  const a=others[to-1], b=others[to];
-  drag.ind.style.left=(a&&b?(a._x+b._x)/2:a?a._x+80:b?b._x-80:x)+"px";
-  const tr=$("track"), tb=tr.getBoundingClientRect();
-  if(e.clientX<tb.left+70) tr.scrollLeft-=14; else if(e.clientX>tb.right-70) tr.scrollLeft+=14;
+  if (a === "remove") {
+    const to = T[k > 0 ? k - 1 : 1], n = piecesIn(tid).length;
+    const c = await ask(`Remove the thread “${title}”?${n ? ` Its ${n} piece${n > 1 ? "s" : ""} move to “${to.title}”.` : ""} No file is deleted, and you can undo this.`, [["ok", "Remove thread", "danger"], ["cancel", "Cancel"]]);
+    if (c !== "ok") return;
+    await change(`Remove thread “${title}”`, async () => {
+      const first = T[0].id;
+      pieces.forEach(p => { if (!cur.meta.placement[p.id]) cur.meta.placement[p.id] = first; });
+      pieces.forEach(p => { if (cur.meta.placement[p.id] === tid) cur.meta.placement[p.id] = to.id; });
+      T.splice(k, 1);
+      T.forEach(x => { if (x.from && !byId(x.from)) x.from = null; });
+      pieces.forEach(p => setPlacement(p.id, cur.meta.placement[p.id]));
+      if (solo === tid) solo = null;
+      await saveMeta();
+    });
+  }
+  layout(); if (bookOpen) renderBook();
+}
+async function setThreadColor(tid, color){
+  const t = threadById(tid); if (!t || t.color === color) return;
+  await change(`Color of “${t.title}”`, async () => { t.color = color; await saveMeta(); });
+  layout();
+}
+async function renameThread(tid, title){
+  const t = threadById(tid); title = title.replace(/\s+/g, " ").trim();
+  if (!t || !title || title === t.title) { layout(); return; }
+  await change(`Rename “${t.title}”`, async () => { t.title = title; await saveMeta(); });
+  layout(); if (bookOpen) renderBook();
+}
+function splitDialog(id){
+  const p = byId(id), ids = axisIds(), k = ids.indexOf(id), tid = threadOf(p), from = threadById(tid);
+  const later = piecesIn(tid, ids).filter(q => ids.indexOf(q.id) > k);
+  const m = openModal(`<h3>Split the thread</h3>
+    <label class="f">Title of the new thread, which splits after “${esc(p.title || "Untitled")}”<input class="in" id="sp-title" value="New thread" maxlength="80"></label>
+    <div class="sect">Pieces that follow the new thread</div>
+    <fieldset class="checks">${later.map(q => `<label class="opt"><input type="checkbox" value="${esc(q.id)}"> <span>${esc(q.title || "Untitled")}</span></label>`).join("")}</fieldset>
+    <div class="merr" id="sp-err" role="alert"></div>
+    <div class="row"><button class="btn" data-x="cancel">Cancel</button><button class="btn primary" data-x="go">Split thread</button></div>`);
+  const el = m.el; setTimeout(() => el.querySelector("#sp-title").select(), 0);
+  el.addEventListener("change", () => { el.querySelector("#sp-err").textContent = ""; });
+  el.querySelector("[data-x=cancel]").onclick = () => m.close();
+  el.querySelector("[data-x=go]").onclick = async () => {
+    const chosen = [...el.querySelectorAll("input[type=checkbox]:checked")].map(c => c.value);
+    if (!chosen.length) { el.querySelector("#sp-err").textContent = "Choose at least one piece for the new thread."; return; }
+    const title = el.querySelector("#sp-title").value.trim() || "New thread";
+    m.close();
+    const T = threads(), used = new Set(T.map(t => t.color));
+    if (T.length === 1 && T[0].title === "Main thread") T[0].title = cur.meta.title || "Main thread";
+    await change(`Split “${title}” from “${from.title}”`, async () => {
+      const t = {id: newId("t"), title, color: THREAD_COLORS.find(c => !used.has(c)) || "c1", from: id, into: null};
+      T.splice(T.indexOf(from) + 1, 0, t); chosen.forEach(q => setPlacement(q, t.id)); await saveMeta();
+    });
+    popupId = null; layout(); if (bookOpen) renderBook();
+  };
+}
+function joinDialog(id){
+  const p = byId(id), ids = axisIds(), k = ids.indexOf(id), tid = threadOf(p), into = threadById(tid);
+  const cands = threads().filter(t => t.id !== tid && piecesIn(t.id, ids).some(q => ids.indexOf(q.id) < k));
+  const m = openModal(`<h3>Join a thread</h3>
+    <p>Which thread joins “${esc(into.title)}” at “${esc(p.title || "Untitled")}”?</p>
+    <fieldset class="checks">${cands.map((t, i) => { const after = piecesIn(t.id, ids).filter(q => ids.indexOf(q.id) > k).length;
+      return `<label class="opt"><input type="radio" name="jt" value="${esc(t.id)}"${i === 0 ? " checked" : ""}> <span><span style="color:${tcol(t)}">●</span> ${esc(t.title)}${after ? `<small>Its ${after} later piece${after > 1 ? "s" : ""} move into “${esc(into.title)}”.</small>` : ""}</span></label>`; }).join("")}</fieldset>
+    <div class="row"><button class="btn" data-x="cancel">Cancel</button><button class="btn primary" data-x="go">Join threads</button></div>`);
+  const el = m.el;
+  el.querySelector("[data-x=cancel]").onclick = () => m.close();
+  el.querySelector("[data-x=go]").onclick = async () => {
+    const t = threadById(el.querySelector("input[name=jt]:checked").value); m.close();
+    await change(`Join “${t.title}” into “${into.title}”`, async () => {
+      piecesIn(t.id, ids).filter(q => ids.indexOf(q.id) > k).forEach(q => setPlacement(q.id, tid));
+      t.into = id; await saveMeta();
+    });
+    popupId = null; layout(); if (bookOpen) renderBook();
+  };
+}
+async function arrangeByDates(){
+  const ids = storyIds(), next = arrangedByDates(ids);
+  if (!pieces.some(p => whenKey(p.when) != null)) { toast("No piece has a story-time date yet. Add one in a piece’s pop-up."); return; }
+  if (JSON.stringify(next) === JSON.stringify(ids)) { toast("The pieces with a date are already in date order"); return; }
+  const done = await change("Arrange by dates", async () => { cur.meta.storyOrder = next; await saveMeta(); });
+  layout(); toast(done ? "Pieces with a date are now in date order" : "The pieces are already in date order");
+}
+
+/* ---------- dragging: pieces to reorder or move between threads, the background to scroll ---------- */
+function laneNear(y){
+  const T = threads(); if (T.length < 2) return T[0].id;
+  let best = T[0], bd = Infinity; T.forEach((t, k) => { const d = Math.abs(TOP + k * LANE_H - y); if (d < bd) { bd = d; best = t; } });
+  return best.id;
+}
+function dragMove(e){
+  if (pan) {
+    const dx = e.clientX - pan.x0, dy = e.clientY - pan.y0;
+    if (!pan.moved && Math.hypot(dx, dy) < 5) return;
+    pan.moved = true; $("track").classList.add("panning");
+    $("track").scrollLeft = pan.sl - dx; $("track").scrollTop = pan.st - dy; return;
+  }
+  if (!drag) return;
+  const multi = threads().length > 1;
+  if (!drag.started) {
+    if (Math.abs(e.clientX - drag.x0) < 6 && (!multi || Math.abs(e.clientY - drag.y0) < 6)) return;
+    drag.started = true; hidePopup(); document.body.classList.add("dragging"); drag.el.classList.add("lifted");
+    drag.ind = document.createElement("div"); drag.ind.className = "dropind"; $("canvas").append(drag.ind);
+  }
+  const r = $("canvas").getBoundingClientRect(), x = e.clientX - r.left, y = multi ? e.clientY - r.top : drag.y;
+  drag.el.style.left = x + "px"; if (multi) drag.el.style.top = y + "px";
+  const others = axisIds().filter(id => id !== drag.id).map(byId), to = others.filter(p => p._x < x).length;
+  drag.to = to; drag.lane = laneNear(y);
+  const a = others[to - 1], b = others[to], ly = multi ? TOP + threads().findIndex(t => t.id === drag.lane) * LANE_H : drag.y;
+  drag.ind.style.left = (a && b ? (a._x + b._x) / 2 : a ? a._x + 80 : b ? b._x - 80 : x) + "px"; drag.ind.style.top = ly + "px";
+  const tr = $("track"), tb = tr.getBoundingClientRect(), tw = multi ? TITLES_W : 0;
+  if (e.clientX < tb.left + tw + 70) tr.scrollLeft -= 14; else if (e.clientX > tb.right - 70) tr.scrollLeft += 14;
+  if (multi) { if (e.clientY < tb.top + 40) tr.scrollTop -= 12; else if (e.clientY > tb.bottom - 40) tr.scrollTop += 12; }
 }
 async function dragEnd(e, cancel){
-  if(!drag) return;
-  const d=drag; drag=null;
-  if(!d.started) return;
-  suppressClick=true; setTimeout(()=>{ suppressClick=false; },60);
+  if (pan) { const moved = pan.moved; pan = null; $("track").classList.remove("panning"); if (moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 60); } return; }
+  if (!drag) return;
+  const d = drag; drag = null;
+  if (!d.started) return;
+  suppressClick = true; setTimeout(() => { suppressClick = false; }, 60);
   document.body.classList.remove("dragging");
-  const from=pieces.findIndex(p=>p.id===d.id);
-  if(!cancel && d.to!=null && d.to!==from){ await movePiece(d.id, d.to); toast("Order saved"); }
+  const ids = axisIds(), from = ids.indexOf(d.id), old = threadOf(byId(d.id));
+  if (!cancel && d.to != null && (d.to !== from || d.lane !== old)) { await movePiece(d.id, d.to, d.lane); toast(axis === "story" ? "Story-time order saved" : "Order saved"); }
   else layout();
 }
+let pan = null;
 async function importFiles(files){
   if(!cur||!files.length) return;
   let n=0;
@@ -807,6 +1267,12 @@ async function importProjectFolder(files){
   const rec={meta, pieces:{}};
   if(bf) rec.bible=await bf.text();
   for(const f of mdf){ const p=parsePiece(await f.text(), f.name); const {id,...b}=p; rec.pieces[id]=b; }
+  rec.coll={}; rec.bin={};
+  for(const sub of ["characters","world","brainstorm"]){
+    rec.coll[sub]={};
+    for(const f of files.filter(f=>new RegExp("^"+sub+"/[^/]+\\.md$","i").test(rel(f)))) rec.coll[sub][f.name]=await f.text();
+  }
+  for(const f of files.filter(f=>/^brainstorm\/images\/[^/]+$/i.test(rel(f))&&!f.name.startsWith("."))) rec.bin[rel(f)]=await blobToDataURL(f);
   if(!mf) meta.order=Object.keys(rec.pieces).sort();
   const key=newId("b");
   try{ await idb.set("proj:"+key, rec); }catch(e){ toast(errText(e)); return; }
@@ -816,56 +1282,83 @@ async function importProjectFolder(files){
 
 /* ---------- export ---------- */
 function buildLatex(p, list, opt){
-  const pieceAs=opt.pieceAs, isBook=pieceAs!=="section";
-  const head = pieceAs==="section" ? ["subsection","subsubsection","paragraph"] : ["section","subsection","subsubsection"];
-  const folder=slug(p.title), files=[], inputs=[];
-  list.forEach((pc,i)=>{
-    const name=`chapters/${String(i+1).padStart(2,"0")}-${slug(pc.title)}.tex`;
-    const cmd = pieceAs==="section"?"section":pieceAs==="unnumbered"?"chapter*":"chapter";
-    let body=`% ${pc.title||"Untitled"}\n\\${cmd}{${texInline(pc.title||"Untitled")}}`;
-    if(pieceAs==="unnumbered") body+=`\n\\addcontentsline{toc}{chapter}{${texInline(pc.title||"Untitled")}}`;
-    const b=tex(pc.text||"", head);
-    body+="\n\n"+(b||"% No text yet.")+"\n";
-    files.push({name:`${folder}/${name}`, text:body}); inputs.push(`\\input{${name.replace(/\.tex$/,"")}}`);
+  const pieceAs = opt.pieceAs, isBook = pieceAs !== "section";
+  const head = pieceAs === "section" ? ["subsection","subsubsection","paragraph"] : ["section","subsection","subsubsection"];
+  const thr = opt.thread && threadById(opt.thread);
+  const folder = slug(p.title + (thr ? " " + thr.title : "")), files = [], inputs = [];
+  let lastThread = null;
+  list.forEach((pc, i) => {
+    const name = `chapters/${String(i + 1).padStart(2, "0")}-${slug(pc.title)}.tex`;
+    const cmd = pieceAs === "section" ? "section" : pieceAs === "unnumbered" ? "chapter*" : "chapter";
+    let body = `% ${pc.title || "Untitled"}\n\\${cmd}{${texInline(pc.title || "Untitled")}}`;
+    if (pieceAs === "unnumbered") body += `\n\\addcontentsline{toc}{chapter}{${texInline(pc.title || "Untitled")}}`;
+    const lab = opt.labels ? threadLabel(pc, opt.axis === "story") : "";
+    if (lab) body += `\n\\threadlabel{${texInline(lab)}}`;
+    const b = tex(pc.text || "", head);
+    body += "\n\n" + (b || "% No text yet.") + "\n";
+    files.push({name: `${folder}/${name}`, text: body});
+    const tid = threadOf(pc);
+    if (opt.parts && !thr && threads().length > 1 && tid !== lastThread) { inputs.push(`\\part*{${texInline(threadById(tid).title)}}`); lastThread = tid; }
+    inputs.push(`\\input{${name.replace(/\.tex$/, "")}}`);
   });
-  const fonts = opt.engine==="lualatex" ? "\\usepackage{fontspec}" : "\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}";
-  const pre=(opt.preamble||"").trim();
-  const main=[
-    `% ${p.title||"Untitled project"}: generated by Linetime on ${new Date().toISOString().slice(0,10)}`,
-    `% Compile with ${opt.engine==="lualatex"?"LuaLaTeX or XeLaTeX":"pdfLaTeX"}.`,
-    `\\documentclass[11pt]{${isBook?"book":"article"}}`, fonts, "\\usepackage{microtype}",
-    ...(pre?["","% Project preamble additions",pre]:[]),
+  const fonts = opt.engine === "lualatex" ? "\\usepackage{fontspec}" : "\\usepackage[utf8]{inputenc}\n\\usepackage[T1]{fontenc}\n\\usepackage{lmodern}";
+  const pre = (opt.preamble || "").trim(), title = (p.title || "Untitled project") + (thr ? " — " + thr.title : "");
+  const main = [
+    `% ${title}: generated by Linetime on ${new Date().toISOString().slice(0, 10)}`,
+    `% Compile with ${opt.engine === "lualatex" ? "LuaLaTeX or XeLaTeX" : "pdfLaTeX"}.`,
+    `\\documentclass[11pt]{${isBook ? "book" : "article"}}`, fonts, "\\usepackage{microtype}",
+    ...(pre ? ["", "% Project preamble additions", pre] : []),
     "", "% Scene break used for --- in Markdown",
     "\\providecommand{\\scenebreak}{\\par\\begin{center}\\rule{3.33cm}{0.4pt}\\end{center}\\par}",
-    "", `\\title{${texInline(p.title||"Untitled project")}${p.subtitle?`\\\\[0.5em]\\large ${texInline(p.subtitle)}`:""}}`,
-    `\\author{${texInline(p.author||"")}}`, "\\date{}",
+    "% Thread and story-time label under a piece's title",
+    "\\providecommand{\\threadlabel}[1]{\\par\\noindent{\\itshape #1}\\par\\medskip}",
+    "", `\\title{${texInline(title)}${p.subtitle ? `\\\\[0.5em]\\large ${texInline(p.subtitle)}` : ""}}`,
+    `\\author{${texInline(p.author || "")}}`, "\\date{}",
     "", "\\begin{document}", "\\maketitle", "", ...inputs, "", "\\end{document}", ""
   ].join("\n");
-  files.unshift({name:`${folder}/main.tex`, text:main});
+  files.unshift({name: `${folder}/main.tex`, text: main});
   return makeZip(files);
 }
-async function projectZip(){
-  const folder=slug(cur.meta.title), meta={...cur.meta, order:pieces.map(p=>p.id)};
-  let bible=null; try{ bible=await cur.impl.readRoot(bibleFile()); }catch(e){}
-  return makeZip([{name:`${folder}/linetime.json`, text:JSON.stringify(meta,null,2)+"\n"},
-    ...(bible!==null?[{name:`${folder}/${bibleFile()}`, text:bible}]:[]),
-    ...pieces.map(p=>({name:`${folder}/pieces/${p.id}`, text:serializePiece(p)}))]);
+function buildMarkdown(p, list, opt){
+  const thr = opt.thread && threadById(opt.thread);
+  const head = thr ? `# ${p.title || "Untitled project"}: ${thr.title}\n\n` : "";
+  return head + list.map(x => { const lab = opt.labels ? threadLabel(x, opt.axis === "story") : "";
+    return `${thr ? "##" : "#"} ${x.title || "Untitled"}\n\n${lab ? `*${lab.replace(/\*/g, "\\*")}*\n\n` : ""}${(x.text || "").trim()}\n`; }).join("\n");
 }
-function exportDialog(){
-  const p=project(); if(!p) return;
-  const L=p.latex||{}, open=!!draft&&!bibleOpen;
-  const fmt0=L.lastFormat||"md";
-  const m=openModal(`<h3>Export</h3>
+async function projectZip(){
+  const folder = slug(cur.meta.title), meta = {...cur.meta, order: pieces.map(p => p.id)};
+  let bible = null; try { bible = await cur.impl.readRoot(bibleFile()); } catch (e) {}
+  const extra = [];
+  for (const sub of ["characters", "world", "brainstorm"]) {
+    try { for (const f of await cur.impl.listIn(sub)) extra.push({name: `${folder}/${sub}/${f.id}`, text: f.text}); } catch (e) {}
+  }
+  try { for (const f of await cur.impl.listBin("brainstorm/images")) extra.push({name: `${folder}/brainstorm/images/${f.name}`, bytes: f.bytes}); } catch (e) {}
+  return makeZip([{name: `${folder}/linetime.json`, text: JSON.stringify(meta, null, 2) + "\n"},
+    ...(bible !== null ? [{name: `${folder}/${bibleFile()}`, text: bible}] : []),
+    ...pieces.map(p => ({name: `${folder}/pieces/${p.id}`, text: serializePiece(p)})), ...extra]);
+}
+function exportDialog(preset){
+  const p = project(); if (!p) return;
+  const L = p.latex || {}, open = !!draft && !bibleOpen, T = threads(), multi = T.length > 1;
+  const fmt0 = L.lastFormat || "md", th0 = preset && preset.thread || "", ax0 = preset && preset.axis || "reading";
+  const m = openModal(`<h3>Export</h3>
     <div class="grid">
       <fieldset><legend>Format</legend>
-        <label class="opt"><input type="radio" name="fmt" value="md" ${fmt0==="md"?"checked":""}> <span>Markdown<small>One .md file</small></span></label>
-        <label class="opt"><input type="radio" name="fmt" value="latex" ${fmt0==="latex"?"checked":""}> <span>LaTeX<small>A .zip with main.tex and one file per piece</small></span></label>
-        <label class="opt"><input type="radio" name="fmt" value="project" ${fmt0==="project"?"checked":""}> <span>Linetime project<small>A .zip of the project folder, for backup or another computer</small></span></label>
+        <label class="opt"><input type="radio" name="fmt" value="md" ${fmt0 === "md" ? "checked" : ""}> <span>Markdown<small>One .md file</small></span></label>
+        <label class="opt"><input type="radio" name="fmt" value="latex" ${fmt0 === "latex" ? "checked" : ""}> <span>LaTeX<small>A .zip with main.tex and one file per piece</small></span></label>
+        <label class="opt"><input type="radio" name="fmt" value="project" ${fmt0 === "project" ? "checked" : ""}> <span>Linetime project<small>A .zip of the project folder, for backup or another computer</small></span></label>
       </fieldset>
       <fieldset id="x-scope"><legend>What</legend>
-        <label class="opt"><input type="radio" name="scope" value="all" checked> Whole project</label>
-        <label class="opt"><input type="radio" name="scope" value="piece" ${open?"":"disabled"}> Open piece only${open?"":" <small>Open a piece first</small>"}</label>
+        <label class="opt"><input type="radio" name="scope" value="all" ${th0 ? "" : "checked"}> Whole project</label>
+        ${multi ? `<label class="opt"><input type="radio" name="scope" value="thread" ${th0 ? "checked" : ""}> <span>One thread <select id="x-thread" aria-label="Thread">${T.map(t => `<option value="${esc(t.id)}"${t.id === th0 ? " selected" : ""}>${esc(t.title)}</option>`).join("")}</select></span></label>` : ""}
+        <label class="opt"><input type="radio" name="scope" value="piece" ${open ? "" : "disabled"}> Open piece only${open ? "" : " <small>Open a piece first</small>"}</label>
+        <label class="f" id="x-axisw">Order<select id="x-axis"><option value="reading">Reading order</option><option value="story"${ax0 === "story" ? " selected" : ""}>Story time</option></select></label>
       </fieldset>
+    </div>
+    <div id="x-labels"><div class="sect">Labels</div>
+      ${multi ? `<label class="opt"><input type="checkbox" id="x-lab" ${L.threadLabels === false ? "" : "checked"}> <span>Label each piece with its thread<small id="x-labnote">Under the piece’s title. With story-time order, the label also gives the date.</small></span></label>`
+        : `<label class="opt"><input type="checkbox" id="x-lab" ${L.threadLabels ? "checked" : ""}> <span>Label each piece with its story time<small>Under the piece’s title, when the piece has a date and the order is story time.</small></span></label>`}
+      ${multi ? `<label class="opt" id="x-partsw"><input type="checkbox" id="x-parts" ${L.parts ? "checked" : ""}> <span>Start a new part whenever the thread changes<small>LaTeX only, for the whole project</small></span></label>` : ""}
     </div>
     <div id="x-latex">
       <div class="sect">LaTeX options</div>
@@ -877,37 +1370,43 @@ function exportDialog(){
         <div class="hint wide" id="x-uni" hidden></div>
         <details class="wide"><summary>Preamble additions</summary>
           <textarea class="in code" id="x-pre" rows="5" spellcheck="false" placeholder="\\usepackage[paperwidth=6in,paperheight=9in]{geometry}"></textarea>
-          <div class="hint">Added after the default packages. To change the scene break, define <code>\\scenebreak</code> here.</div></details>
+          <div class="hint">Added after the default packages. To change the scene break or the thread label, define <code>\\scenebreak</code> or <code>\\threadlabel</code> here.</div></details>
       </div>
     </div>
     <div id="x-skipw"><div class="sect"></div>
-    <label class="opt"><input type="checkbox" id="x-skip" ${L.skipIdeas===false?"":"checked"}> Leave out pieces with status Idea</label></div>
+    <label class="opt"><input type="checkbox" id="x-skip" ${L.skipIdeas === false ? "" : "checked"}> Leave out pieces with status Idea</label></div>
     <div class="row"><button class="btn" data-x="cancel">Cancel</button><button class="btn primary" data-x="go">Export</button></div>`, true);
-  const el=m.el;
-  el.querySelector("#x-as").value=L.pieceAs||"chapter"; el.querySelector("#x-engine").value=L.engine||"pdflatex"; el.querySelector("#x-pre").value=L.preamble||"";
-  const odd=[...new Set((pieces.map(x=>x.title+x.text).join("")+(draft?draft.text:"")).match(/[^\u0000-\u017F\u2000-\u206F\u20AC\u2122]/gu)||[])];
-  const sync=()=>{
-    const f=el.querySelector('input[name=fmt]:checked').value;
-    el.querySelector("#x-latex").hidden=f!=="latex"; el.querySelector("#x-scope").hidden=f==="project"; el.querySelector("#x-skipw").hidden=f==="project";
-    const u=el.querySelector("#x-uni"), pdf=el.querySelector("#x-engine").value==="pdflatex", sample=odd.slice(0,8).join(" ")+(odd.length>8?" …":"");
-    u.hidden=!odd.length;
-    u.textContent=pdf ? `The text contains characters that pdfLaTeX can’t typeset by default (${sample}). LuaLaTeX or XeLaTeX with a font that covers them avoids errors.`
+  const el = m.el, q = s => el.querySelector(s);
+  q("#x-as").value = L.pieceAs || "chapter"; q("#x-engine").value = L.engine || "pdflatex"; q("#x-pre").value = L.preamble || "";
+  const odd = [...new Set((pieces.map(x => x.title + x.text).join("") + (draft ? draft.text : "")).match(/[^\u0000-\u017F\u2000-\u206F\u20AC\u2122]/gu) || [])];
+  const sync = () => {
+    const f = q("input[name=fmt]:checked").value, scope = q("input[name=scope]:checked").value;
+    q("#x-latex").hidden = f !== "latex"; q("#x-scope").hidden = f === "project"; q("#x-skipw").hidden = f === "project" || scope === "piece";
+    q("#x-labels").hidden = f === "project"; q("#x-axisw").hidden = scope === "piece";
+    if (q("#x-partsw")) q("#x-partsw").hidden = f !== "latex" || scope !== "all";
+    const u = q("#x-uni"), pdf = q("#x-engine").value === "pdflatex", sample = odd.slice(0, 8).join(" ") + (odd.length > 8 ? " …" : "");
+    u.hidden = !odd.length;
+    u.textContent = pdf ? `The text contains characters that pdfLaTeX can’t typeset by default (${sample}). LuaLaTeX or XeLaTeX with a font that covers them avoids errors.`
       : `The text contains ${sample}. Choose a main font that covers these characters, for example with \\setmainfont in the preamble additions.`;
   };
-  el.querySelectorAll("input[name=fmt]").forEach(r=>r.onchange=sync); el.querySelector("#x-engine").onchange=sync; sync();
-  el.querySelector('[data-x=cancel]').onclick=()=>m.close();
-  el.querySelector('[data-x=go]').onclick=async()=>{
-    const fmt=el.querySelector('input[name=fmt]:checked').value, scope=el.querySelector('input[name=scope]:checked').value;
-    const latex={...L, pieceAs:el.querySelector("#x-as").value, engine:el.querySelector("#x-engine").value, preamble:el.querySelector("#x-pre").value, skipIdeas:el.querySelector("#x-skip").checked, lastFormat:fmt};
+  el.querySelectorAll("input[name=fmt],input[name=scope]").forEach(r => r.onchange = sync); q("#x-engine").onchange = sync;
+  if (q("#x-thread")) q("#x-thread").onchange = () => { q("input[name=scope][value=thread]").checked = true; sync(); };
+  sync();
+  q("[data-x=cancel]").onclick = () => m.close();
+  q("[data-x=go]").onclick = async () => {
+    const fmt = q("input[name=fmt]:checked").value, scope = q("input[name=scope]:checked").value;
+    const labels = q("#x-lab").checked, parts = !!(q("#x-parts") && q("#x-parts").checked);
+    const latex = {...L, pieceAs: q("#x-as").value, engine: q("#x-engine").value, preamble: q("#x-pre").value, skipIdeas: q("#x-skip").checked, lastFormat: fmt, threadLabels: labels, parts};
+    const opt = {...latex, axis: q("#x-axis").value, thread: scope === "thread" ? q("#x-thread").value : "", labels, parts};
     m.close();
-    if(JSON.stringify(latex)!==JSON.stringify(L)){ cur.meta.latex=latex; await saveMeta(); }
-    if(fmt==="project"){ download(slug(p.title)+"-linetime.zip", await projectZip()); return; }
-    let list = scope==="piece" ? [{...byId(activeId), ...draft}] : pieces.slice();
-    if(scope==="all"&&latex.skipIdeas) list=list.filter(x=>x.status!=="idea");
-    if(!list.length){ toast("Nothing to export: every piece has status Idea"); return; }
-    const base = scope==="piece" ? slug(list[0].title) : slug(p.title);
-    if(fmt==="md") download(base+".md", list.map(x=>`# ${x.title||"Untitled"}\n\n${(x.text||"").trim()}\n`).join("\n"));
-    else download(base+"-latex.zip", buildLatex(p, list, latex));
+    if (JSON.stringify(latex) !== JSON.stringify(L)) { cur.meta.latex = latex; await saveMeta(); }
+    if (fmt === "project") { download(slug(p.title) + "-linetime.zip", await projectZip()); return; }
+    let list = scope === "piece" ? [{...byId(activeId), ...draft}] : bookList(opt.thread, opt.axis);
+    if (scope !== "piece" && latex.skipIdeas) list = list.filter(x => x.status !== "idea");
+    if (!list.length) { toast(opt.thread ? "Nothing to export: this thread has no pieces to export" : "Nothing to export: every piece has status Idea"); return; }
+    const base = scope === "piece" ? slug(list[0].title) : slug(p.title + (opt.thread ? " " + threadById(opt.thread).title : ""));
+    if (fmt === "md") download(base + ".md", buildMarkdown(p, list, opt));
+    else download(base + "-latex.zip", buildLatex(p, list, opt));
   };
 }
 
@@ -1082,20 +1581,44 @@ $("pmenu").addEventListener("click",e=>{
   const r=b.dataset.key&&recents.find(x=>x.key===b.dataset.key);
   if(r) openEntry(r); else ({new:newProjectDialog, open:pickFolder, importdir:()=>$("dirfile").click(), settings:settingsDialog})[b.dataset.mact]?.();
 });
+document.querySelector(".tabs").addEventListener("click",e=>{ const b=e.target.closest(".tab[data-view]"); if(b&&!b.disabled) setView(b.dataset.view); });
+$("tbar").addEventListener("click",e=>{
+  const t=e.target, ta=t.closest("[data-ta]")?.dataset.ta;
+  if(ta==="newthread") newThread();
+  else if(ta==="undo") undoTL(false);
+  else if(ta==="redo") undoTL(true);
+  else if(ta==="arrange") arrangeByDates();
+  const ax=t.closest("[data-ax]"); if(ax&&axis!==ax.dataset.ax){ axis=ax.dataset.ax; hidePopup(); layout(); if(draft) refreshState(); $("track").scrollLeft=0; }
+  if(t.closest("#sp-even")){ spacing="even"; layout(); }
+  if(t.closest("#sp-len")){ spacing="length"; layout(); }
+});
+$("tbar").addEventListener("change",e=>{ if(e.target.id==="hl-sel"){ hlChar=e.target.value||null; layout(); } });
 document.addEventListener("click",e=>{
   const t=e.target;
   if(suppressClick){ suppressClick=false; return; }
   if(t.closest("#insbar")){ if(t.closest("[data-act=cancelins]")) setInserting(false); return; }
   const gap=t.closest("#inner .gap");
-  if(gap){ addPieceAt(+gap.dataset.at); return; }
+  if(gap){ addPieceAt(+gap.dataset.at, gap.dataset.thread); return; }
   const pa=t.closest("[data-pa]");
   if(pa){
-    const id=popupId, i=pieces.findIndex(p=>p.id===id), a=pa.dataset.pa;
+    const id=popupId, i=axisIds().indexOf(id), a=pa.dataset.pa;
     if(a==="open") openSide(id); else if(a==="left") movePiece(id,i-1); else if(a==="right") movePiece(id,i+1); else if(a==="del") deletePiece(id);
     return;
   }
+  if(t.closest(".popup")){
+    const sp=t.closest("[data-split]"); if(sp&&!sp.disabled){ splitDialog(sp.dataset.split); return; }
+    const jn=t.closest("[data-join]"); if(jn&&!jn.disabled){ joinDialog(jn.dataset.join); return; }
+    const hc=t.closest("[data-hlc]"); if(hc){ hlChar=hlChar===hc.dataset.hlc?null:hc.dataset.hlc; layout(); return; }
+    const idea=t.closest("[data-idea]"); if(idea&&typeof showIdea==="function"){ showIdea(idea.dataset.idea); return; }
+    return;
+  }
   if(!$("pmenu").hidden && !t.closest("#pmenu")) toggleMenu(false);
-  if(t.closest(".scrim")||t.closest("aside")||t.closest("header")||t.closest("#book")) return;
+  const lb=t.closest("[data-lmenu]"); if(lb){ lmenu=lmenu===lb.dataset.lmenu?null:lb.dataset.lmenu; hidePopup(); layout(); return; }
+  const sw=t.closest(".lmenu [data-color]"); if(sw){ const tid=lmenu; lmenu=null; setThreadColor(tid,sw.dataset.color); return; }
+  const la=t.closest(".lmenu [data-la]"); if(la){ if(!la.disabled) threadAction(la.dataset.la,lmenu); return; }
+  if(t.closest(".lmenu")||t.closest(".lt")) return;
+  if(lmenu&&!t.closest(".lmenu")){ lmenu=null; layout(); }
+  if(t.closest(".scrim")||t.closest("aside")||t.closest("header")||t.closest("#tbar")||view!=="timeline") return;
   const act=t.closest("[data-act]");
   if(act){
     const a=act.dataset.act;
@@ -1105,39 +1628,52 @@ document.addEventListener("click",e=>{
     return;
   }
   if(inserting && !t.closest(".gap")){ setInserting(false); }
-  if(t.closest(".popup")){ openSide(popupId); return; }
   const node=t.closest("#inner .node");
   if(node){ const id=node.dataset.id; if(popupId===id) hidePopup(); else showPopup(id); return; }
   hidePopup();
 });
-$("inner").addEventListener("keydown",e=>{ if((e.key==="Enter"||e.key===" ")&&e.target.classList.contains("popup")){ e.preventDefault(); openSide(popupId); } });
+$("canvas").addEventListener("change",e=>{
+  const w=e.target.closest("[data-when]"); if(w){ setWhen(w.dataset.when,w.value); return; }
+  const th=e.target.closest("[data-pthread]"); if(th){ const id=th.dataset.pthread, i=axisIds().indexOf(id); movePiece(id,i,th.value); }
+});
+$("inner").addEventListener("keydown",e=>{
+  if(e.key==="Enter"&&e.target.matches("[data-when]")){ e.preventDefault(); setWhen(e.target.dataset.when,e.target.value); }
+  if(e.target.matches("[data-lt]")){
+    if(e.key==="Enter"){ e.preventDefault(); e.target.blur(); }
+    if(e.key==="Escape"){ e.preventDefault(); e.stopPropagation(); e.target.textContent=(threadById(e.target.dataset.lt)||{}).title||""; e.target.blur(); }
+  }
+});
+$("titles").addEventListener("focusout",e=>{ const el=e.target.closest("[data-lt]"); if(el) renameThread(el.dataset.lt, el.textContent); });
 document.addEventListener("keydown",e=>{
   if(document.querySelector(".scrim")) return;
-  const mod=e.ctrlKey||e.metaKey, k=e.key.toLowerCase();
+  const mod=e.ctrlKey||e.metaKey, k=e.key.toLowerCase(), ae=document.activeElement||{};
+  const typing=/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName||"")||ae.isContentEditable;
   if(mod&&k==="s"){ e.preventDefault(); if(draft) save(); return; }
-  if(draft){
-    if(mod&&k==="z"&&!e.shiftKey){ e.preventDefault(); undo(); return; }
-    if(mod&&(k==="y"||(k==="z"&&e.shiftKey))){ e.preventDefault(); redo(); return; }
-    if(mod&&e.shiftKey&&k==="f"){ e.preventDefault(); setFocus(!document.body.classList.contains("focus")); return; }
+  const inSide=!!(ae.closest&&ae.closest("aside"));
+  if(mod&&(k==="z"||k==="y")){
+    if(draft&&(inSide||view!=="timeline")){ if(!inSide&&typing) return; e.preventDefault(); (k==="y"||e.shiftKey)?redo():undo(); return; }
+    if(view==="timeline"&&!typing){ e.preventDefault(); undoTL(k==="y"||e.shiftKey); return; }
+    return;
   }
-  const typing=/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement||{}).tagName||"");
-  if(popupId && !typing){
-    const i=pieces.findIndex(p=>p.id===popupId);
+  if(draft&&mod&&e.shiftKey&&k==="f"){ e.preventDefault(); setFocus(!document.body.classList.contains("focus")); return; }
+  if(popupId && !typing && view==="timeline"){
+    const i=axisIds().indexOf(popupId);
     if(e.key==="Delete"||e.key==="Backspace"){ e.preventDefault(); deletePiece(popupId); return; }
     if(e.altKey&&e.key==="ArrowLeft"){ e.preventDefault(); movePiece(popupId,i-1); return; }
     if(e.altKey&&e.key==="ArrowRight"){ e.preventDefault(); movePiece(popupId,i+1); return; }
   }
   if(e.key==="Escape"){
-    if(drag){ dragEnd(e,true); return; }
+    if(drag||pan){ dragEnd(e,true); return; }
     if(inserting){ setInserting(false); return; }
     if(!$("pmenu").hidden) toggleMenu(false);
+    else if(lmenu){ lmenu=null; layout(); }
     else if(popupId) hidePopup();
-    else if(bookOpen) closeBook();
     else if(document.body.classList.contains("focus")) setFocus(false);
     else if(draft) closeSide();
+    else if(typeof escapeView==="function") escapeView();
   }
 });
-["f-title","f-summary","f-notes","f-text"].forEach(id=>{ $(id).addEventListener("input",onEdit); $(id).addEventListener("blur",()=>{ if(snapTimer){ pushHist(); refreshState(); } }); });
+["f-title","f-summary","f-notes","f-text","f-when"].forEach(id=>{ $(id).addEventListener("input",onEdit); $(id).addEventListener("blur",()=>{ if(snapTimer){ pushHist(); refreshState(); } }); });
 ["f-kind","f-status"].forEach(id=>$(id).addEventListener("change",()=>{ onEdit(); pushHist(); refreshState(); }));
 $("b-save").onclick=save; $("b-undo").onclick=undo; $("b-redo").onclick=redo; $("b-close").onclick=closeSide;
 $("b-focus").onclick=()=>setFocus(!document.body.classList.contains("focus"));
@@ -1160,28 +1696,35 @@ syncThemeButton();
 matchMedia("(prefers-color-scheme: light)").addEventListener("change",syncThemeButton);
 $("b-theme").onclick=()=>setTheme(themeNow()==="light"?"dark":"light");
 $("b-bible").onclick=openBible;
-$("inner").addEventListener("pointerdown",e=>{
-  const hb=e.target.closest(".hitbox"); if(!hb||e.button!==0||!cur||inserting) return;
-  const node=hb.closest(".node"); drag={id:node.dataset.id, el:node, x0:e.clientX, y:parseFloat(node.style.top), started:false, to:null};
+$("track").addEventListener("pointerdown",e=>{
+  if(e.button!==0||!cur) return;
+  const hb=e.target.closest(".hitbox");
+  if(hb){ if(inserting) return; const node=hb.closest(".node"); drag={id:node.dataset.id, el:node, x0:e.clientX, y0:e.clientY, y:parseFloat(node.style.top), started:false, to:null}; return; }
+  if(e.target.closest(".popup,.gap,.ltitle,.lmenu,.empty,button,input,select")) return;
+  if(e.pointerType==="mouse") pan={x0:e.clientX, y0:e.clientY, sl:$("track").scrollLeft, st:$("track").scrollTop, moved:false};
 });
 window.addEventListener("pointermove",dragMove);
 window.addEventListener("pointerup",e=>dragEnd(e,false));
 window.addEventListener("pointercancel",e=>dragEnd(e,true));
-$("b-book").onclick=openBook;
-$("book-toc").addEventListener("click",e=>{ const b=e.target.closest("[data-bk]"); if(b){ const a=$("bk-"+b.dataset.bk); if(a) a.scrollIntoView({behavior:"smooth",block:"start"}); } });
-$("book-toc").addEventListener("change",e=>{ if(e.target.id==="bk-ideas"){ bookIdeas=e.target.checked; renderBook(); } });
+$("book-toc").addEventListener("click",e=>{
+  const b=e.target.closest("[data-bk]"); if(b){ const a=$("bk-"+b.dataset.bk); if(a) a.scrollIntoView({behavior:"smooth",block:"start"}); }
+  if(e.target.closest("#bk-export")) exportDialog({thread:bookThread, axis:bookAxis});
+});
+$("book-toc").addEventListener("change",e=>{
+  if(e.target.id==="bk-ideas"){ bookIdeas=e.target.checked; renderBook(); }
+  if(e.target.id==="bk-thread"){ bookThread=e.target.value; renderBook(); $("book-main").scrollTop=0; }
+  if(e.target.id==="bk-axis"){ bookAxis=e.target.value; renderBook(); $("book-main").scrollTop=0; }
+});
 $("book-main").addEventListener("click",e=>{ const b=e.target.closest("[data-edit]"); if(b) openSide(b.dataset.edit); });
 document.addEventListener("selectionchange",()=>{ if(draft && document.activeElement===$("f-text")) updateWc(); });
-$("b-add").onclick=addPiece; $("b-import").onclick=()=>$("file").click(); $("b-export").onclick=exportDialog;
+$("b-add").onclick=addPiece; $("b-import").onclick=()=>$("file").click(); $("b-export").onclick=()=>exportDialog(bookOpen?{thread:bookThread,axis:bookAxis}:null);
 $("file").addEventListener("change",async e=>{ const fs=[...e.target.files]; e.target.value=""; await importFiles(fs); });
 $("dirfile").addEventListener("change",async e=>{ const fs=[...e.target.files]; e.target.value=""; await importProjectFolder(fs); });
-$("sp-even").onclick=()=>{ spacing="even"; $("sp-even").setAttribute("aria-pressed","true"); $("sp-len").setAttribute("aria-pressed","false"); layout(); };
-$("sp-len").onclick=()=>{ spacing="length"; $("sp-len").setAttribute("aria-pressed","true"); $("sp-even").setAttribute("aria-pressed","false"); layout(); };
 let qt; $("q").addEventListener("input",e=>{ clearTimeout(qt); qt=setTimeout(()=>{ query=e.target.value.trim(); layout(); if(draft&&mode==="preview") renderPreview(); if(bookOpen) renderBook(); },180); });
-new ResizeObserver(()=>layout()).observe($("track"));
+new ResizeObserver(()=>{ if(view==="timeline") layout(); }).observe($("track"));
 const hdr=document.querySelector("header");
 new ResizeObserver(()=>document.documentElement.style.setProperty("--hh",hdr.getBoundingClientRect().bottom+"px")).observe(hdr);
 window.addEventListener("focus",rescan);
 document.addEventListener("visibilitychange",()=>{ if(!document.hidden) rescan(); });
-window.addEventListener("beforeunload",e=>{ if(dirty()){ e.preventDefault(); e.returnValue=""; } });
-init();
+window.addEventListener("beforeunload",e=>{ if(dirty()||(typeof pendingWrites==="function"&&pendingWrites())){ e.preventDefault(); e.returnValue=""; } });
+/* init() runs at the end of views.js, once every part of the interface is loaded. */

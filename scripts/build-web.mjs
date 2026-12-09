@@ -29,7 +29,8 @@ html = html
   .replace('<link rel="stylesheet" href="css/app.css">', `<style>\n${await read("css/app.css")}</style>`)
   .replace('<script src="js/desktop.js"></script>\n', "")
   .replace('<script src="js/smoke.js"></script>\n', "")
-  .replace('<script src="js/app.js"></script>', inlineScript(await read("js/app.js")));
+  .replace('<script src="js/app.js"></script>', inlineScript(await read("js/app.js")))
+  .replace('<script src="js/views.js"></script>', inlineScript(await read("js/views.js")));
 
 if (/(src|href)="(js|css)\//.test(html)) throw new Error("An asset was not inlined; check scripts/build-web.mjs");
 await mkdir(out, { recursive: true });

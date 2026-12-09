@@ -82,6 +82,36 @@
       check(document.querySelectorAll(".bk-art").length >= 2, "whole-work preview renders");
       closeBook();
 
+      // threads: split after the first piece, then undo the split
+      splitDialog(pieces[0].id);
+      await until(() => document.querySelector(".modal #sp-title"), "split dialog");
+      document.querySelector(".modal input[type=checkbox]").checked = true;
+      document.querySelector(".modal [data-x=go]").click();
+      await until(async () => JSON.parse(await read("linetime.json")).threads.length === 2, "split thread in linetime.json");
+      check(threads().length === 2, "split thread written to linetime.json");
+      check(document.querySelectorAll(".ltitle").length === 2, "thread titles shown");
+      await undoTL(false);
+      check(JSON.parse(await read("linetime.json")).threads.length === 1, "undo removes the split");
+
+      // story time is saved in the piece's front matter
+      await setWhen("beta.md", "Winter 1890");
+      check((await read("pieces/beta.md")).includes('when: "Winter 1890"'), "story time written to the piece file");
+      axis = "story"; layout();
+      check(!!document.querySelector('#inner .node[data-id="beta.md"] .nread'), "story-time layout");
+      axis = "reading"; layout();
+
+      // characters are Markdown files; pictures are binary files
+      check(ENT.characters.items.length === 1 && IDEAS.length === 2, "character and idea files read");
+      setView("characters");
+      document.querySelector('#v-characters [data-a=add]').click();
+      await until(async () => (await read("characters/new-character.md")).includes('name: "New character"'), "new character file");
+      check(true, "new character written to the characters folder");
+      setView("timeline");
+      const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="), c => c.charCodeAt(0));
+      await cur.impl.saveBin("brainstorm/images/smoke.png", new Blob([png], { type: "image/png" }));
+      const url = await cur.impl.readBin("brainstorm/images/smoke.png");
+      check(url === "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "picture written and read back byte for byte");
+
       const zip = await projectZip();
       const head = new Uint8Array(await zip.slice(0, 2).arrayBuffer());
       check(zip.size > 200 && head[0] === 0x50 && head[1] === 0x4b, "project export builds a zip");

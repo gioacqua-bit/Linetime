@@ -200,6 +200,210 @@ test.describe("desktop build", () => {
     await expect(page.locator(".bk-total")).toContainText("words in 3 pieces");
     await expect(page.locator(".bk-art").nth(1).locator("strong")).toHaveText("glass");
   });
+
+  test("splits a thread, moves a piece between threads, joins them, and undoes it all", async ({ page }) => {
+    await openProject(page);
+    await page.locator('#inner .node[data-id="alpha.md"] .hitbox').click();
+    await page.locator(".popup [data-split]").click();
+    await page.locator("#sp-title").fill("Harbour");
+    await page.locator(".modal").locator('input[value="beta.md"]').check();
+    await page.locator(".modal").getByRole("button", { name: "Split thread" }).click();
+    await expect(page.locator(".ltitle .lt")).toHaveText(["Test collection", "Harbour"]);
+    let meta = JSON.parse(await file(page, "linetime.json"));
+    expect(meta.version).toBe(2);
+    const harbour = meta.threads[1];
+    expect(harbour).toMatchObject({ title: "Harbour", from: "alpha.md" });
+    expect(meta.placement).toEqual({ "beta.md": harbour.id });
+    expect(meta.order).toEqual(["alpha.md", "beta.md", "gamma.md"]);
+
+    // the threads' nodes do not share a line, and the reading order is kept across threads
+    const y = async id => (await page.locator(`#inner .node[data-id="${id}"]`).boundingBox()).y;
+    expect(await y("beta.md")).toBeGreaterThan(await y("alpha.md") + 100);
+
+    // drag Gamma onto the Harbour thread
+    const g = await page.locator('#inner .node[data-id="gamma.md"] .hitbox').boundingBox();
+    const b = await page.locator('#inner .node[data-id="beta.md"] .hitbox').boundingBox();
+    await page.mouse.move(g.x + g.width / 2, g.y + g.height - 24);
+    await page.mouse.down();
+    await page.mouse.move(g.x + g.width / 2, g.y + g.height + 20, { steps: 4 });
+    await page.mouse.move(g.x + g.width / 2, b.y + b.height - 24, { steps: 10 });
+    await page.mouse.up();
+    await expect.poll(async () => JSON.parse(await file(page, "linetime.json")).placement["gamma.md"]).toBe(harbour.id);
+    await expect(page.locator(".ltitle .lm").nth(1)).toContainText("2 pieces");
+
+    // undo the move, then the split
+    await page.locator("[data-ta=undo]").click();
+    await expect(page.locator("#toast")).toContainText("Undone: Move “Gamma” to “Harbour”");
+    expect(JSON.parse(await file(page, "linetime.json")).placement["gamma.md"]).toBeUndefined();
+    await page.keyboard.press("Control+z");
+    await expect(page.locator(".ltitle")).toHaveCount(0);
+    expect(JSON.parse(await file(page, "linetime.json")).threads).toHaveLength(1);
+    await page.keyboard.press("Control+Shift+z");
+    await expect(page.locator(".ltitle .lt")).toHaveText(["Test collection", "Harbour"]);
+
+    // Gamma joins... the other way round: Harbour joins the main thread at Gamma
+    await page.locator('#inner .node[data-id="gamma.md"] .hitbox').click();
+    await page.locator(".popup [data-join]").click();
+    await page.locator(".modal").getByRole("button", { name: "Join threads" }).click();
+    expect(JSON.parse(await file(page, "linetime.json")).threads[1].into).toBe("gamma.md");
+    await expect(page.locator("#lanes path.lane-x")).toHaveCount(2);
+
+    // remove the thread: its piece goes back to the main thread, and undo brings the thread back
+    await page.locator('.ltitle [data-lmenu]').nth(1).click();
+    await page.locator('.lmenu [data-la=remove]').click();
+    await page.locator(".modal").getByRole("button", { name: "Remove thread" }).click();
+    await expect(page.locator(".ltitle")).toHaveCount(0);
+    expect(JSON.parse(await file(page, "linetime.json")).placement).toEqual({});
+    await page.keyboard.press("Control+z");
+    await expect(page.locator(".ltitle .lt")).toHaveText(["Test collection", "Harbour"]);
+    expect(JSON.parse(await file(page, "linetime.json")).placement["beta.md"]).toBe(harbour.id);
+  });
+
+  test("brings a deleted piece back with undo, and deletes it again with redo", async ({ page }) => {
+    await openProject(page);
+    await page.locator('#inner .node[data-id="beta.md"] .hitbox').click();
+    await page.locator(".popup [data-pa=del]").click();
+    await page.locator(".modal").getByRole("button", { name: "Delete piece" }).click();
+    await expect(page.locator("#inner .node")).toHaveCount(2);
+    expect(await file(page, "pieces/beta.md")).toBeUndefined();
+    await page.locator("[data-ta=undo]").click();
+    await expect(page.locator("#inner .ntitle")).toHaveText(["Alpha", "Beta", "Gamma"]);
+    expect(await file(page, "pieces/beta.md")).toContain("**glass**");
+    expect(JSON.parse(await file(page, "linetime.json")).order).toEqual(["alpha.md", "beta.md", "gamma.md"]);
+    await page.locator("[data-ta=redo]").click();
+    await expect(page.locator("#inner .node")).toHaveCount(2);
+    expect(await file(page, "pieces/beta.md")).toBeUndefined();
+  });
+
+  test("lays the timeline out in story time from each piece's date", async ({ page }) => {
+    await openProject(page);
+    for (const [id, when] of [["alpha.md", "Spring 1924"], ["gamma.md", "14 March 1891"]]) {
+      await page.locator(`#inner .node[data-id="${id}"] .hitbox`).click();
+      await page.locator(`.popup [data-when="${id}"]`).fill(when);
+      await page.locator(`.popup [data-when="${id}"]`).press("Enter");
+      await expect(page.locator(`#inner .node[data-id="${id}"] .nwhen`)).toHaveText(when);
+    }
+    expect(await file(page, "pieces/gamma.md")).toContain('when: "14 March 1891"');
+    await page.locator("[data-ax=story]").click();
+    await page.locator("[data-ta=arrange]").click();
+    const order = () => page.evaluate(() => [...document.querySelectorAll("#inner .node")].sort((a, b) => parseFloat(a.style.left) - parseFloat(b.style.left)).map(n => n.dataset.id));
+    await expect.poll(order).toEqual(["gamma.md", "beta.md", "alpha.md"]);
+    await expect(page.locator('#inner .node[data-id="gamma.md"] .nread')).toHaveText("read 3rd");
+    const meta = JSON.parse(await file(page, "linetime.json"));
+    expect(meta.storyOrder).toEqual(["gamma.md", "beta.md", "alpha.md"]);
+    expect(meta.order).toEqual(["alpha.md", "beta.md", "gamma.md"]);
+    // the Preview can follow story time too
+    await page.locator("#b-book").click();
+    await page.locator("#bk-axis").selectOption("story");
+    await expect(page.locator(".bk-art h1")).toHaveText(["Gamma", "Beta", "Alpha"]);
+    await page.locator('.tab[data-view="timeline"]').click();
+    await page.keyboard.press("Control+z");
+    await expect.poll(order).toEqual(["alpha.md", "beta.md", "gamma.md"]);
+  });
+
+  test("reads character, world and idea files, and highlights a character's pieces", async ({ page }) => {
+    await openProject(page);
+    await page.locator('.tab[data-view="characters"]').click();
+    await expect(page.locator(".fhead .fn").first()).toHaveText("Main cast");
+    await expect(page.locator(".dhead h2")).toHaveText("The keeper");
+    await expect(page.locator('.esheet th').filter({ hasText: "Favourite tool" })).toHaveCount(1);
+    await expect(page.locator(".esheet .chip.on")).toHaveText(["Alpha", "Gamma"]);
+    await page.locator("[data-a=onTL]").click();
+    await expect(page.locator('.tab[data-view="timeline"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#inner .node.hl")).toHaveCount(2);
+    await expect(page.locator('#inner .node[data-id="beta.md"]')).toHaveClass(/nohl/);
+    await page.locator("#hl-sel").selectOption("");
+    await expect(page.locator("#inner .node.hl")).toHaveCount(0);
+
+    await page.locator('.tab[data-view="world"]').click();
+    await expect(page.locator("#v-world .dhead h2")).toHaveText("The lighthouse");
+    await expect(page.locator("#v-world .esheet .chip.on")).toHaveText(["The keeper", "Alpha"]);
+
+    await page.locator('.tab[data-view="brainstorm"]').click();
+    await expect(page.locator(".idea .s")).toHaveText(["Low tide shows the wreck", "The light as a promise"]);
+    await expect(page.locator("#edges line.edge")).toHaveCount(1);
+  });
+
+  test("writes characters as Markdown, renames their files and keeps references", async ({ page }) => {
+    await openProject(page);
+    await page.locator('.tab[data-view="characters"]').click();
+    await page.getByRole("button", { name: "+ New character" }).click();
+    await page.keyboard.type("Ada Varga");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => file(page, "characters/ada-varga.md")).toContain('name: "Ada Varga"');
+    expect(await file(page, "characters/new-character.md")).toBeUndefined();
+    await page.locator(".esheet .cell").first().click();
+    await page.keyboard.type("Treasurer");
+    await page.locator('.esheet .chip[data-id="beta.md"]').click();
+    await page.locator("[data-a=field]").click();
+    await page.keyboard.type("Boat");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => file(page, "characters/ada-varga.md")).toMatch(/pieces: \["beta\.md"\][\s\S]*## Role\n\nTreasurer\n[\s\S]*## Boat\n/);
+
+    // renaming a piece renames its file; references in characters, ideas and linetime.json follow
+    await page.locator('.tab[data-view="timeline"]').click();
+    await openPiece(page, "alpha.md");
+    await page.locator("#f-title").fill("First light");
+    await page.locator("#b-save").click();
+    await expect(page.locator("#dirty")).toHaveText("Saved");
+    expect(await file(page, "pieces/first-light.md")).toContain('title: "First light"');
+    expect(await file(page, "characters/the-keeper.md")).toContain('pieces: ["first-light.md","gamma.md"]');
+    expect(await file(page, "world/the-lighthouse.md")).toContain('pieces: ["first-light.md"]');
+    expect(await file(page, "brainstorm/the-light-as-a-promise.md")).toContain('pieces: ["first-light.md"]');
+  });
+
+  test("adds an idea with a picture and a link on the brainstorm board", async ({ page }) => {
+    await openProject(page);
+    await page.locator('.tab[data-view="brainstorm"]').click();
+    await page.locator("[data-b=add]").click();
+    await page.locator("#i-sum").fill("Fog as memory");
+    await page.locator("#i-body").fill("Three days *without* a horizon.");
+    await page.locator('#i-pieces [data-ip="gamma.md"]').click();
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+    await page.locator("[data-addpic]").setInputFiles({ name: "fog.png", mimeType: "image/png", buffer: png });
+    await expect(page.locator("#i-pics img")).toHaveAttribute("src", /^data:image\/png;base64,/);
+    await page.locator(".modal").getByRole("button", { name: "Done" }).click();
+    await expect.poll(() => file(page, "brainstorm/fog-as-memory.md")).toContain("Three days *without* a horizon.");
+    const st = await mock(page);
+    expect(st.bin[`${ROOT}/brainstorm/images/new-idea-1.png`]).toBe(png.toString("base64"));
+    expect(await file(page, "brainstorm/fog-as-memory.md")).toContain('pictures: ["images/new-idea-1.png"]');
+
+    await page.locator("[data-b=link]").click();
+    await page.locator(".idea", { hasText: "Fog as memory" }).click();
+    await page.locator(".idea", { hasText: "Low tide" }).click();
+    await expect(page.locator("#edges line.edge")).toHaveCount(2);
+    expect(await file(page, "brainstorm/fog-as-memory.md")).toContain('links: ["low-tide-shows-the-wreck.md"]');
+  });
+
+  test("previews and exports one thread, with each piece labelled by its thread", async ({ page }) => {
+    await openProject(page);
+    await page.locator('#inner .node[data-id="beta.md"] .hitbox').click();
+    await page.locator(".popup [data-split]").click();
+    await page.locator("#sp-title").fill("Harbour");
+    await page.locator(".modal").locator('input[value="gamma.md"]').check();
+    await page.locator(".modal").getByRole("button", { name: "Split thread" }).click();
+    await page.locator("#b-book").click();
+    await expect(page.locator(".toc-i .th")).toHaveText(["Test collection", "Test collection", "Harbour"]);
+    await page.locator("#bk-thread").selectOption({ label: "Harbour" });
+    await expect(page.locator(".bk-art h1")).toHaveText(["Gamma"]);
+    await page.locator("#bk-export").click();
+    await expect(page.locator(".modal").locator('input[name=scope][value=thread]')).toBeChecked();
+    await page.locator('input[name=fmt][value=md]').check();
+    await page.locator("[data-x=go]").click();
+    await expect.poll(async () => (await mock(page)).saved.length).toBe(1);
+    const md = Buffer.from((await mock(page)).saved[0].data, "base64").toString("utf8");
+    expect((await mock(page)).saved[0].name).toBe("test-collection-harbour.md");
+    expect(md).toContain("# Test collection: Harbour\n\n## Gamma\n\n*Harbour*\n");
+    expect(md).not.toContain("Alpha");
+
+    await page.locator("#b-export").click();
+    await page.locator('input[name=fmt][value=project]').check();
+    await page.locator("[data-x=go]").click();
+    await expect.poll(async () => (await mock(page)).saved.length).toBe(2);
+    const pz = Buffer.from((await mock(page)).saved[1].data, "base64").toString("utf8");
+    expect(pz).toContain("test-collection/characters/the-keeper.md");
+    expect(pz).toContain("test-collection/brainstorm/low-tide-shows-the-wreck.md");
+  });
 });
 
 test.describe("browser build", () => {

@@ -82,6 +82,21 @@ fn fs_write(roots: State<'_, Roots>, path: String, text: String) -> Result<(), S
     fsops::write_atomic(&roots.resolve(&path)?, text.as_bytes())
 }
 
+/// Reads a file of any kind (pictures in the brainstorm) and returns it as base64.
+#[tauri::command]
+fn fs_read_bytes(roots: State<'_, Roots>, path: String) -> Result<String, String> {
+    let p = roots.resolve(&path)?;
+    let bytes = std::fs::read(&p).map_err(fsops::io_err)?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// Writes a file of any kind, sent as base64, atomically.
+#[tauri::command]
+fn fs_write_bytes(roots: State<'_, Roots>, path: String, data: String) -> Result<(), String> {
+    let bytes = fsops::decode_base64(&data)?;
+    fsops::write_atomic(&roots.resolve(&path)?, &bytes)
+}
+
 #[tauri::command]
 fn fs_mkdir(roots: State<'_, Roots>, path: String) -> Result<(), String> {
     fsops::mkdir(&roots.resolve(&path)?)
@@ -295,6 +310,8 @@ pub fn run() {
             fs_list,
             fs_read,
             fs_write,
+            fs_read_bytes,
+            fs_write_bytes,
             fs_mkdir,
             fs_remove,
             save_file,

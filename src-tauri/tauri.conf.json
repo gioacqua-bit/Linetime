@@ -29,7 +29,7 @@
     "targets": "all",
     "category": "Productivity",
     "shortDescription": "Timeline editor for collections and chaptered texts",
-    "longDescription": "Linetime shows a collection of stories, or a text divided into chapters, as a timeline. Each piece is a Markdown file in a project folder, with a story bible, a whole-work preview, and Markdown and LaTeX export.",
+    "longDescription": "Linetime shows a collection of stories, or a text divided into chapters, as a timeline, with parallel threads that split and join, and a story-time layout. Each piece is a Markdown file in a project folder, with characters, world-building, a brainstorm board, a story bible, a whole-work preview, and Markdown and LaTeX export.",
     "copyright": "Copyright © 2026 The Linetime authors. Licensed under the GNU GPL, version 3 or later.",
     "license": "GPL-3.0-or-later",
     "licenseFile": "../LICENSE",

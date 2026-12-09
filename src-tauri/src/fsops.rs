@@ -150,6 +150,14 @@ pub fn write_atomic(p: &Path, data: &[u8]) -> Result<(), String> {
     result.map_err(io_err)
 }
 
+/// Decodes base64 sent by the interface, with a clear error when it is malformed.
+pub fn decode_base64(data: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|e| err("EncodingError", format!("the data is not valid base64: {e}")))
+}
+
 pub fn mkdir(p: &Path) -> Result<(), String> {
     match fs::create_dir(p) {
         Ok(()) => Ok(()),
@@ -272,6 +280,16 @@ mod tests {
         assert!(read_text(&root.join("bin.md"))
             .unwrap_err()
             .starts_with("EncodingError"));
+    }
+
+    #[test]
+    fn writes_binary_data_from_base64() {
+        let (_t, dir, _roots) = setup();
+        let p = dir.join("pic.png");
+        let bytes = decode_base64("iVBORw0KGgo=").unwrap();
+        write_atomic(&p, &bytes).unwrap();
+        assert_eq!(fs::read(&p).unwrap(), vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10]);
+        assert!(decode_base64("not base64!").unwrap_err().starts_with("EncodingError"));
     }
 
     #[test]
