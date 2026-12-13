@@ -1,0 +1,1 @@
+dictionary-en 4.0.0 ((MIT AND BSD)), from https://github.com/wooorm/dictionaries/tree/main/dictionaries/en

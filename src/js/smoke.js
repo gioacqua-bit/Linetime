@@ -82,6 +82,21 @@
       check(document.querySelectorAll(".bk-art").length >= 2, "whole-work preview renders");
       closeBook();
 
+      // writing aids: placeholder, paragraph highlight, and the Hunspell worker (WebAssembly) behind the app's security policy
+      await openSide(pieces[0].id); setMode("edit");
+      const ta = $("f-text"), saved = ta.value;
+      check(ta.placeholder === "Click to write. Markdown-friendly.", "placeholder text in the writing area");
+      ta.focus(); ta.value = "The keepr walked by the gray sea.\n\nA second paragraph."; ta.dispatchEvent(new Event("input", {bubbles: true}));
+      ta.setSelectionRange(0, 0); syncBand();
+      check(!$("bd-band").hidden && document.querySelectorAll("#bd-inner .bl").length === 3, "paragraph highlight drawn on the copy of the text");
+      await until(() => document.querySelector("#bd-inner .sp-bad"), "spelling marks from the worker");
+      check(document.querySelector("#bd-inner .sp-bad").textContent === "keepr", "unknown word marked by Hunspell");
+      check((document.querySelector("#bd-inner .sp-voc") || {}).textContent === "gray", "form to avoid from vocabulary.md marked");
+      setFocus(true); await new Promise(r => setTimeout(r, 300));
+      check(parseFloat(getComputedStyle(ta).paddingBottom) > 100 && ta.scrollHeight > ta.clientHeight, "typewriter space below the text in focus mode");
+      setFocus(false);
+      ta.value = saved; ta.dispatchEvent(new Event("input", {bubbles: true})); loadDraft(byId(activeId)); shutSide();
+
       // threads: split after the first piece, then undo the split
       splitDialog(pieces[0].id);
       await until(() => document.querySelector(".modal #sp-title"), "split dialog");

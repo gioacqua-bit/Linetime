@@ -40,9 +40,11 @@ The Lighthouse/
   brainstorm/
     fog-as-memory.md   one Markdown file per idea
     images/            pictures added to ideas
+  dictionary.txt       the project's own words, for the spelling check
+  vocabulary.md        the project's preferred forms of words
 ```
 
-Linetime creates the `characters`, `world` and `brainstorm` folders the first time you add something to them.
+Linetime creates the `characters`, `world` and `brainstorm` folders, and `dictionary.txt`, the first time you add something to them. You write `vocabulary.md` yourself (see [Spelling and vocabulary](#spelling-and-vocabulary)).
 
 Because the pieces are plain text files, you can back them up, sync them with a cloud service, or keep them under version control. You can also edit them in another program while Linetime is open. When you return to Linetime, it reloads any file that changed, unless the same piece has unsaved changes in Linetime.
 
@@ -55,13 +57,22 @@ Click the project title at the top left to open the project menu. From there you
 - switch between recent projects
 - create a **New project**
 - open an existing project with **Open project folder**
+- check the spelling of the whole project with **Check spelling**
 - change the **Project settings**
 
 Linetime reopens the last project when it starts.
 
 ### Project settings
 
-The settings hold the project's title, subtitle and author, which also appear on the title page of a LaTeX export. They also hold the types of piece, and the file name of the story bible (by default `story-bible.md`).
+The settings hold the project's title, subtitle and author, which also appear on the title page of a LaTeX export. They also hold the types of piece, the file name of the story bible (by default `story-bible.md`), and the language of the spelling check.
+
+Under **Writing**, three options apply to every project on this computer:
+
+- **Check spelling and vocabulary**
+- **Highlight the paragraph being written**
+- **Typewriter scrolling in focus mode**
+
+All three are on at first.
 
 **Remove from list** forgets the project in Linetime's menu. The folder and its files stay on your computer, and you can open the folder again later.
 
@@ -175,7 +186,11 @@ Type in **Find in all pieces**. Each point shows how many matches its piece cont
 
 ### Editing
 
-The sidebar shows the piece's title at the top and its text below, in Markdown. The toolbar holds:
+The sidebar shows the piece's title at the top and its text below, in Markdown. An empty piece shows the note *Click to write. Markdown-friendly.* in the writing area until you type.
+
+A soft band highlights the paragraph that holds the cursor. A paragraph that wraps onto several lines is highlighted as a whole. The band disappears while you select text across paragraphs. You can turn it off in the project settings, under **Writing**.
+
+The toolbar holds:
 
 | Control | Action | Shortcut |
 |---|---|---|
@@ -229,6 +244,35 @@ The panel also has **Move earlier**, **Move later** and **Delete piece**.
 ### Focus mode
 
 Focus mode widens the editor to the whole window and centres the text in a comfortable column. The toolbar fades until you point at it. Esc leaves focus mode; a second Esc closes the piece.
+
+**Typewriter scrolling** keeps the line you are writing at the same height on the screen, a little above the middle; the text scrolls up as you write. When you scroll with the mouse or trackpad, the text stays where you put it until you type or move the cursor again. You can turn typewriter scrolling off in the project settings, under **Writing**.
+
+### Spelling and vocabulary
+
+Linetime checks the spelling of the piece you are writing with Hunspell, the checker used by LibreOffice. It works the same way on every system and needs no connection.
+
+- **Language.** Each project has its own language: English (US), Italiano or Español. Choose it in the project settings.
+- **Unknown words** get a wavy red underline. The word you are typing is not marked until you stop typing.
+- **Click an underlined word** to see up to five suggestions. Click a suggestion to use it, or choose:
+  - **Add to the project dictionary**, which adds the word to `dictionary.txt`
+  - **Ignore in this piece**, which stops marking the word in this piece only
+- **Names** of characters, world-building entries and threads count as known words, so you don't need to add them.
+- **Code, links and web addresses** are not checked, and neither are abbreviations of up to four capital letters.
+
+**Preferred forms.** `vocabulary.md` in the project folder lists the forms of words that the project prefers. Each line gives the preferred form, an arrow (`←` or `<-`), and the forms to avoid, separated by commas:
+
+```markdown
+- grey ← gray
+- Vell Harbour ← Vell harbour, Vell-harbour
+```
+
+A form to avoid gets a dotted gold underline. Click it to replace it with the preferred form.
+
+**Whole project.** **Check spelling** in the project menu lists, for each piece, the unknown words and the forms to avoid. Click a word to open the piece with the word selected.
+
+You can edit `dictionary.txt` and `vocabulary.md` in any text editor. Linetime reads them again when you come back to its window.
+
+When the check is off in the project settings, the writing area uses your system's spell checker instead.
 
 ---
 
@@ -388,5 +432,7 @@ The sun and moon icon in the top bar switches between light and dark mode. Linet
 **I deleted a piece by mistake.** Use **Undo** on the timeline, or press Ctrl+Z with the timeline in front. Undo history lasts until you close the project. After that, a backup or your cloud service's deleted files may still hold the file.
 
 **I deleted a character or an idea by mistake.** These deletions cannot be undone in Linetime. A backup or your cloud service's deleted files may still hold the file.
+
+**Why is a correct word underlined?** It is not in the dictionary of the project's language. Click it and choose **Add to the project dictionary**. If many words are underlined, check the language in the project settings.
 
 **Does a project from Linetime 1.0 still open?** Yes. Linetime 1.1 adds threads and story-time order to `linetime.json` the first time it saves the project. Linetime 1.0 can still open the project afterwards, but it ignores threads, story time, characters, world-building and the brainstorm, and a piece saved in Linetime 1.0 loses its story-time date.

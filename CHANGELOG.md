@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.2.0
+
+### New
+
+- **Highlight of the paragraph being written.** A soft band marks the paragraph that holds the cursor, in the sidebar and in focus mode. A paragraph that wraps onto several lines is highlighted as a whole. The band disappears during a selection across paragraphs and in Preview.
+- **Typewriter scrolling** in focus mode: the line being written stays at the same height on the screen. Scrolling with the mouse or trackpad pauses it until you type or move the cursor.
+- **Spelling and vocabulary check** with Hunspell, in English (US), Italian or Spanish, chosen for each project.
+  - Unknown words get a wavy red underline. Clicking one shows suggestions, **Add to the project dictionary** and **Ignore in this piece**.
+  - The project dictionary is `dictionary.txt` in the project folder. Names of characters, world-building entries and threads count as known words.
+  - `vocabulary.md` lists the project's preferred forms (`grey ← gray`). Forms to avoid get a dotted gold underline and can be replaced from their menu.
+  - **Check spelling** in the project menu lists the words to look at in every piece.
+- **Placeholder** in an empty piece: "Click to write. Markdown-friendly."
+- **Browser version in each release:** `Linetime.html` is attached to every GitHub release, next to the installers.
+
+### Changed
+
+- Project settings have a **Writing** section: the spelling language for the project, and three options for every project on this computer (spelling check, paragraph highlight, typewriter scrolling).
+- When Linetime's spelling check is on, the system's spell checker is switched off in the writing area, so words are not underlined twice.
+- The project export includes `dictionary.txt` and `vocabulary.md`.
+- The app's content security policy allows WebAssembly and same-origin requests, which the spelling worker needs.
+
 ## 1.1.0
 
 ### New

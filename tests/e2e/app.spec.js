@@ -404,6 +404,122 @@ test.describe("desktop build", () => {
     expect(pz).toContain("test-collection/characters/the-keeper.md");
     expect(pz).toContain("test-collection/brainstorm/low-tide-shows-the-wreck.md");
   });
+
+  test("highlights the paragraph being written, and shows a placeholder in an empty piece", async ({ page }) => {
+    await openProject(page);
+    await page.locator("#b-add").click();
+    await page.locator('#inner .gap[data-at="3"]').click();
+    const ta = page.locator("#f-text");
+    await expect(ta).toHaveAttribute("placeholder", "Click to write. Markdown-friendly.");
+    expect(await ta.evaluate(el => el.matches(":placeholder-shown"))).toBe(true);
+    await ta.click();
+    await page.keyboard.type("First paragraph.\n\nSecond paragraph, which is the one being written.");
+    expect(await ta.evaluate(el => el.matches(":placeholder-shown"))).toBe(false);
+    const band = page.locator("#bd-band"), line = i => page.locator("#bd-inner .bl").nth(i);
+    await expect(band).toBeVisible();
+    const near = async i => Math.abs((await band.boundingBox()).y + 3 - (await line(i).boundingBox()).y) < 2;
+    expect(await near(2)).toBe(true);
+    await page.keyboard.press("ArrowUp"); await page.keyboard.press("ArrowUp");
+    await expect.poll(() => near(0)).toBe(true);
+    await page.keyboard.press("Control+a");
+    await expect(band).toBeHidden();
+    await page.keyboard.press("ArrowDown");
+    await expect(band).toBeVisible();
+    await page.locator("#m-prev").click();
+    await expect(page.locator("#backdrop")).toBeHidden();
+    await page.locator("#m-edit").click();
+    // the option in the project settings turns it off
+    await page.locator("#brand").click();
+    await page.getByRole("menuitem", { name: "Project settings…" }).click();
+    await page.locator("#ps-hl").uncheck();
+    await page.locator(".modal [data-x=go]").click();
+    await ta.click();
+    await expect(band).toBeHidden();
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem("linetime-writing")).highlight)).toBe(false);
+  });
+
+  test("keeps the line being written at the same height in focus mode", async ({ page }) => {
+    await openProject(page);
+    await openPiece(page, "alpha.md");
+    const ta = page.locator("#f-text");
+    await ta.fill(Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1} of a long piece, long enough to wrap onto a second line in the sidebar.`).join("\n\n"));
+    await page.locator("#b-focus").click();
+    await ta.click();
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type(" More.");
+    const y0 = (await page.locator("#bd-band").boundingBox()).y;
+    const h = (await ta.boundingBox()).height;
+    expect(y0).toBeGreaterThan(h * 0.25); expect(y0).toBeLessThan(h * 0.6);
+    await page.keyboard.press("Control+Home");
+    await page.keyboard.press("ArrowDown"); await page.keyboard.press("ArrowDown"); await page.keyboard.press("ArrowDown");
+    await page.keyboard.type("Typed here. ");
+    for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowDown");
+    await page.keyboard.type("And here.");
+    await expect.poll(async () => Math.abs((await page.locator("#bd-band").boundingBox()).y - y0)).toBeLessThan(40);
+  });
+
+  test("marks unknown words and forms to avoid, and corrects them from the menu", async ({ page }) => {
+    await openProject(page);
+    await openPiece(page, "alpha.md");
+    const ta = page.locator("#f-text");
+    await ta.click(); await page.keyboard.press("Control+End");
+    await page.keyboard.type("\n\nThe keepr saw the gray sea near Vell harbour with Ilves.\n\nAn `inlinecodez` span and https://example.org/zzqq stay unmarked.");
+    await expect(page.locator("#bd-inner .sp-bad")).toHaveText(["keepr", "Ilves"]);
+    await expect(page.locator("#bd-inner .sp-voc")).toHaveText(["gray", "Vell harbour"]);
+    const clickOn = async loc => { const r = await loc.boundingBox(); await page.mouse.click(r.x + r.width / 2, r.y + r.height / 2); };
+    await clickOn(page.locator("#bd-inner .sp-voc", { hasText: "gray" }));
+    await page.locator("#spmenu").getByRole("menuitem", { name: "Use “grey”" }).click();
+    await expect(ta).toHaveValue(/saw the grey sea/);
+    await clickOn(page.locator("#bd-inner .sp-bad", { hasText: "keepr" }));
+    await expect(page.locator("#spmenu .sugs")).toContainText("keeper");
+    await page.locator("#spmenu").getByRole("menuitem", { name: "keeper" }).first().click();
+    await expect(ta).toHaveValue(/The keeper saw/);
+    await clickOn(page.locator("#bd-inner .sp-bad", { hasText: "Ilves" }));
+    await page.locator("#spmenu").getByRole("menuitem", { name: "Add to the project dictionary" }).click();
+    await expect(page.locator("#bd-inner .sp-bad")).toHaveCount(0);
+    expect(await file(page, "dictionary.txt")).toBe("Ilves\n");
+    // undo in the editor brings back the word that was corrected
+    await page.locator("#b-undo").click();
+    await expect(ta).toHaveValue(/The keepr saw/);
+  });
+
+  test("ignores a word in one piece, and checks Italian when the project is in Italian", async ({ page }) => {
+    await openProject(page);
+    await page.locator("#brand").click();
+    await page.getByRole("menuitem", { name: "Project settings…" }).click();
+    await page.locator("#ps-lang").selectOption("it");
+    await page.locator(".modal [data-x=go]").click();
+    expect(JSON.parse(await file(page, "linetime.json")).spellLang).toBe("it");
+    await openPiece(page, "beta.md");
+    const ta = page.locator("#f-text");
+    await ta.fill("Il guardiano dell’isola vide la caza e il faro, perché era l'alba. Zorblax.");
+    await ta.press("End");
+    await expect(page.locator("#bd-inner .sp-bad")).toHaveText(["caza", "Zorblax"]);
+    const r = await page.locator("#bd-inner .sp-bad", { hasText: "Zorblax" }).boundingBox();
+    await page.mouse.click(r.x + r.width / 2, r.y + r.height / 2);
+    await expect(page.locator("#spmenu")).toContainText("Not in the Italiano dictionary");
+    await page.locator("#spmenu").getByRole("menuitem", { name: "Ignore in this piece" }).click();
+    await expect(page.locator("#bd-inner .sp-bad")).toHaveText(["caza"]);
+    expect(JSON.parse(await file(page, "linetime.json")).spellIgnore).toEqual({ "beta.md": ["Zorblax"] });
+  });
+
+  test("lists the words to look at in the whole project", async ({ page }) => {
+    await openProject(page);
+    await openPiece(page, "gamma.md");
+    await page.locator("#f-text").fill("The last chaptr, in gray light.");
+    await page.locator("#b-save").click();
+    await expect(page.locator("#dirty")).toHaveText("Saved");
+    await page.locator("#b-close").click();
+    await page.locator("#brand").click();
+    await page.getByRole("menuitem", { name: "Check spelling…" }).click();
+    const dlg = page.locator(".modal");
+    await expect(dlg.locator(".sprow")).toHaveCount(1);
+    await expect(dlg.locator(".spt")).toHaveText("Gamma");
+    await expect(dlg.locator(".chip")).toHaveText(["gray", "chaptr"]);
+    await dlg.locator(".chip", { hasText: "chaptr" }).click();
+    await expect(page.locator("body")).toHaveClass(/side-open/);
+    expect(await page.locator("#f-text").evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd))).toBe("chaptr");
+  });
 });
 
 test.describe("browser build", () => {

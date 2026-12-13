@@ -390,8 +390,8 @@ function browserImpl(key, rec){
     savePiece:async p=>{ rec.pieces[p.id]=body(p); await put(); },
     removePiece:async id=>{ delete rec.pieces[id]; await put(); },
     saveMeta:async m=>{ rec.meta=m; await put(); },
-    readRoot:async()=>typeof rec.bible==="string"?rec.bible:null,
-    saveRoot:async(name,text)=>{ rec.bible=text; await put(); },
+    readRoot:async name=>name===bibleFile()?(typeof rec.bible==="string"?rec.bible:null):(rec.root&&typeof rec.root[name]==="string"?rec.root[name]:null),
+    saveRoot:async(name,text)=>{ if(name===bibleFile()) rec.bible=text; else (rec.root=rec.root||{})[name]=text; await put(); },
     rootMd:async()=>[],
     listIn:async sub=>Object.entries((rec.coll||{})[sub]||{}).map(([id,text])=>({id,text})).sort((a,b)=>a.id.localeCompare(b.id)),
     saveIn:async(sub,id,text)=>{ rec.coll=rec.coll||{}; (rec.coll[sub]=rec.coll[sub]||{})[id]=text; await put(); },
@@ -415,6 +415,7 @@ async function setCurrent(c, list){
   document.body.classList.remove("side-open","focus","bible"); $("b-bible").setAttribute("aria-pressed","false");
   renderBrand(); setView("timeline"); $("storeNote").textContent=storeNoteText();
   if(typeof loadCollections==="function") await loadCollections();
+  await writingProjectOpened();
 }
 async function ensurePerm(h){
   try{ if(await h.queryPermission({mode:"readwrite"})==="granted") return true; return (await h.requestPermission({mode:"readwrite"}))==="granted"; }
@@ -471,6 +472,7 @@ async function rescan(){
     if(JSON.stringify(s.meta)!==JSON.stringify(cur.meta)){ cur.meta=s.meta; renderBrand(); }
     onPieces(s.list);
     if(typeof reloadCollections==="function") await reloadCollections();
+    await writingRescan();
     if(bibleOpen && !saving){
       const t=await cur.impl.readRoot(bibleFile());
       if(t!==null && !dirty() && t.replace(/\s+$/,"")!==draft.text.replace(/\s+$/,"")){ loadBibleText(t); toast("Reloaded: the story bible changed outside Linetime"); }
@@ -496,7 +498,7 @@ function renderMenu(){
   $("pmenu").innerHTML=list.map(r=>`<button role="menuitem" data-key="${esc(r.key)}" class="${cur&&r.key===cur.key?"cur":""}"><span class="chk">${cur&&r.key===cur.key?"✓":""}</span><span>${esc(r.title||"Untitled project")} <small class="src">${r.source==="folder"?"folder":"browser"}</small></span></button>`).join("")
     +(list.length?"<hr>":"")+`<button role="menuitem" data-mact="new"><span class="chk"></span>New project…</button>`
     +(FS?`<button role="menuitem" data-mact="open"><span class="chk"></span>Open project folder…</button>`:`<button role="menuitem" data-mact="importdir"><span class="chk"></span>Import project folder…</button>`)
-    +(cur?`<button role="menuitem" data-mact="settings"><span class="chk"></span>Project settings…</button>`:"");
+    +(cur?`<button role="menuitem" data-mact="spell"><span class="chk"></span>Check spelling…</button><button role="menuitem" data-mact="settings"><span class="chk"></span>Project settings…</button>`:"");
 }
 function toggleMenu(open){
   const m=$("pmenu"); open=open??m.hidden; if(open) renderMenu();
@@ -635,6 +637,7 @@ function renamePieceInMeta(o, n){
   m.storyOrder = (m.storyOrder || []).map(x => x === o ? n : x);
   if (m.placement[o]) { m.placement[n] = m.placement[o]; delete m.placement[o]; }
   m.threads.forEach(t => { if (t.from === o) t.from = n; if (t.into === o) t.into = n; });
+  if (m.spellIgnore && m.spellIgnore[o]) { m.spellIgnore[n] = m.spellIgnore[o]; delete m.spellIgnore[o]; }
   UNDO = deepRename(UNDO, o, n); REDO = deepRename(REDO, o, n);
 }
 
@@ -831,6 +834,7 @@ function fillFields(){
   $("f-title").value=draft.title||""; $("f-kind").value=typeOf(draft.kind).id; $("f-status").value=draft.status||"draft"; $("f-when").value=draft.when||"";
   $("f-summary").value=draft.summary||""; $("f-notes").value=draft.notes||""; $("f-text").value=draft.text||"";
   $("f-title").readOnly=bibleOpen;
+  writingLoaded();
 }
 function readFields(){
   draft.title=$("f-title").value; draft.kind=$("f-kind").value; draft.status=$("f-status").value; draft.when=$("f-when").value;
@@ -966,11 +970,13 @@ function setMode(m){
   mode=m; $("m-edit").setAttribute("aria-pressed",m==="edit"); $("m-prev").setAttribute("aria-pressed",m==="preview");
   $("f-text").hidden=m!=="edit"; $("preview").hidden=m!=="preview";
   if(m==="preview") renderPreview(); else $("f-text").focus();
+  writingModeChanged();
 }
 function setFocus(on){
   document.body.classList.toggle("focus",on);
   $("b-focus").textContent=on?"Exit focus":"Focus";
   if(on&&mode==="edit") $("f-text").focus();
+  writingModeChanged();
 }
 function renderPreview(){ const pv=$("preview"); pv.innerHTML=draft?md(draft.text):""; highlight(pv, query); }
 
@@ -1267,7 +1273,8 @@ async function importProjectFolder(files){
   const rec={meta, pieces:{}};
   if(bf) rec.bible=await bf.text();
   for(const f of mdf){ const p=parsePiece(await f.text(), f.name); const {id,...b}=p; rec.pieces[id]=b; }
-  rec.coll={}; rec.bin={};
+  rec.coll={}; rec.bin={}; rec.root={};
+  for(const n of ["dictionary.txt","vocabulary.md"]){ const f=files.find(f=>rel(f).toLowerCase()===n); if(f) rec.root[n]=await f.text(); }
   for(const sub of ["characters","world","brainstorm"]){
     rec.coll[sub]={};
     for(const f of files.filter(f=>new RegExp("^"+sub+"/[^/]+\\.md$","i").test(rel(f)))) rec.coll[sub][f.name]=await f.text();
@@ -1329,6 +1336,7 @@ async function projectZip(){
   const folder = slug(cur.meta.title), meta = {...cur.meta, order: pieces.map(p => p.id)};
   let bible = null; try { bible = await cur.impl.readRoot(bibleFile()); } catch (e) {}
   const extra = [];
+  for (const f of ["dictionary.txt", "vocabulary.md"]) { try { const t = await cur.impl.readRoot(f); if (t !== null) extra.push({name: `${folder}/${f}`, text: t}); } catch (e) {} }
   for (const sub of ["characters", "world", "brainstorm"]) {
     try { for (const f of await cur.impl.listIn(sub)) extra.push({name: `${folder}/${sub}/${f.id}`, text: f.text}); } catch (e) {}
   }
@@ -1466,6 +1474,15 @@ function settingsDialog(){
     <div class="sect">Story bible</div>
     <label class="f">File name<input class="in" id="ps-bible" spellcheck="false"></label>
     <div class="hint">${folder?"A Markdown file in the project folder, next to linetime.json, not in the pieces folder.":"Stored with the project in this browser. The name is used when you export the project."}</div>
+    <div class="sect">Writing</div>
+    <div class="grid">
+      <label class="f">Spelling language<select id="ps-lang">${SPELL_LANGS.map(([v,l])=>`<option value="${v}"${spellLang()===v?" selected":""}>${l}</option>`).join("")}</select></label>
+      <div class="hint" style="align-self:end">For this project. Its own words go in dictionary.txt, its preferred forms in vocabulary.md, both next to linetime.json.</div>
+    </div>
+    <label class="opt"><input type="checkbox" id="ps-spell" ${wprefs.spell?"checked":""}> <span>Check spelling and vocabulary<small>When this is off, the system’s spell checker is used instead.</small></span></label>
+    <label class="opt"><input type="checkbox" id="ps-hl" ${wprefs.highlight?"checked":""}> Highlight the paragraph being written</label>
+    <label class="opt"><input type="checkbox" id="ps-tw" ${wprefs.typewriter?"checked":""}> <span>Typewriter scrolling in focus mode<small>Keeps the line being written at the same height on the screen.</small></span></label>
+    <div class="hint">The three options above apply to every project on this computer.</div>
     <div class="sect">Storage</div>
     <div class="hint" style="font-size:14px">${folder?`Folder “${esc(cur.name)}” on this computer. Pieces are in its pieces subfolder.`:"Stored in this browser on this computer."}</div>
     <div class="row"><button class="btn danger left" data-x="del">${folder?"Remove from list":"Delete project"}</button><button class="btn" data-x="cancel">Cancel</button><button class="btn primary" data-x="go">Save settings</button></div>`, true);
@@ -1499,8 +1516,11 @@ function settingsDialog(){
       if(bibleOpen) shutSide();
       cur.meta.bibleFile=bname;
     }
+    const lang=el.querySelector("#ps-lang").value, langChanged=lang!==spellLang();
     Object.assign(cur.meta,{title:el.querySelector("#ps-title").value.trim()||"Untitled project",subtitle:el.querySelector("#ps-sub").value.trim(),author:el.querySelector("#ps-author").value.trim(),types:tps});
-    m.close();
+    if(langChanged||cur.meta.spellLang) cur.meta.spellLang=lang;
+    Object.assign(wprefs,{spell:el.querySelector("#ps-spell").checked,highlight:el.querySelector("#ps-hl").checked,typewriter:el.querySelector("#ps-tw").checked});
+    m.close(); saveWprefs(); if(langChanged) writingLangChanged();
     if(await saveMeta()){ const r=recents.find(r=>r.key===cur.key); if(r){ r.title=cur.meta.title; saveRecents(); } toast("Settings saved"); }
     renderBrand(); layout();
   };
@@ -1579,7 +1599,7 @@ $("brand").addEventListener("click",e=>{ e.stopPropagation(); toggleMenu(); });
 $("pmenu").addEventListener("click",e=>{
   e.stopPropagation(); const b=e.target.closest("button"); if(!b) return; toggleMenu(false);
   const r=b.dataset.key&&recents.find(x=>x.key===b.dataset.key);
-  if(r) openEntry(r); else ({new:newProjectDialog, open:pickFolder, importdir:()=>$("dirfile").click(), settings:settingsDialog})[b.dataset.mact]?.();
+  if(r) openEntry(r); else ({new:newProjectDialog, open:pickFolder, importdir:()=>$("dirfile").click(), settings:settingsDialog, spell:checkProject})[b.dataset.mact]?.();
 });
 document.querySelector(".tabs").addEventListener("click",e=>{ const b=e.target.closest(".tab[data-view]"); if(b&&!b.disabled) setView(b.dataset.view); });
 $("tbar").addEventListener("click",e=>{

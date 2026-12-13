@@ -9,6 +9,7 @@
  * any later version. See the LICENSE file for details.
  */
 :root{
+  --band:rgba(217,190,134,.075); --spell:#E0705F;
   --bg:#000000; --sheet:#171A1F; --raise:#1F232A; --hover:#262B33;
   --ink:#EDE7DA; --muted:#A69E8E; --faint:#7D776C; --line:#2A2F37; --rule:#3A414C;
   --gold:#D9BE86; --gold-ink:#100E0A; --gold-hover:#E8D2A2; --gold-soft:rgba(217,190,134,.14); --gold-sel:rgba(217,190,134,.32);
@@ -30,6 +31,7 @@
   --gold-a12:rgba(140,106,44,.12); --gold-a20:rgba(140,106,44,.2); --gold-a25:rgba(140,106,44,.22); --gold-a60:rgba(140,106,44,.5); --glow:rgba(140,106,44,.06);
   --c1:#3B4FA6; --c2:#B4602A; --c3:#7A7366; --c4:#3E7A4C; --c5:#A8436B; --c6:#1F7580;
   --hl:rgba(196,150,60,.32); --hl-ink:#22201B; --danger:#B23A2C;
+  --band:rgba(140,106,44,.085); --spell:#C0392B;
   --shadow:rgba(70,52,22,.22); --shadow-strong:rgba(70,52,22,.26); --scrim:rgba(45,36,22,.32);
   color-scheme:light;
   }
@@ -41,6 +43,7 @@
   --gold-a12:rgba(140,106,44,.12); --gold-a20:rgba(140,106,44,.2); --gold-a25:rgba(140,106,44,.22); --gold-a60:rgba(140,106,44,.5); --glow:rgba(140,106,44,.06);
   --c1:#3B4FA6; --c2:#B4602A; --c3:#7A7366; --c4:#3E7A4C; --c5:#A8436B; --c6:#1F7580;
   --hl:rgba(196,150,60,.32); --hl-ink:#22201B; --danger:#B23A2C;
+  --band:rgba(140,106,44,.085); --spell:#C0392B;
   --shadow:rgba(70,52,22,.22); --shadow-strong:rgba(70,52,22,.26); --scrim:rgba(45,36,22,.32);
   color-scheme:light;
 }
@@ -181,6 +184,30 @@ textarea.code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-s
 .drow{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap;margin-left:-13px}
 .drow .btn.danger{margin-left:auto}
 .body{flex:1;min-height:0;display:flex}
+.edwrap{flex:1;min-width:0;position:relative;display:flex}
+#f-text{position:relative;z-index:1;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;tab-size:4}
+#f-text::placeholder{color:var(--faint);font-style:italic;opacity:1}
+#backdrop{position:absolute;overflow:hidden;pointer-events:none;z-index:0}
+#bd-inner{position:absolute;left:0;top:0;box-sizing:border-box;color:transparent;white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;tab-size:4}
+#bd-inner .bl{position:relative;z-index:1}
+#bd-band{position:absolute;z-index:0;background:var(--band);border-radius:5px;transition:top .09s ease,height .09s ease}
+.sp-bad{text-decoration:underline wavy var(--spell);text-decoration-skip-ink:none;text-underline-offset:4px;text-decoration-thickness:1.2px}
+.sp-voc{text-decoration:underline dotted var(--gold);text-decoration-skip-ink:none;text-underline-offset:4px;text-decoration-thickness:2px}
+.spmenu{position:absolute;z-index:60;width:260px;background:var(--sheet);border:1px solid var(--rule);border-top:1px solid var(--gold);border-radius:var(--rt);padding:6px;box-shadow:0 22px 44px -16px var(--shadow);font-size:13.5px}
+.spmenu .sph{padding:6px 10px 6px;font-size:12.5px;color:var(--muted)}
+.spmenu button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 10px;border-radius:6px;color:var(--ink)}
+.spmenu button:hover,.spmenu button:focus-visible{background:var(--hover)}
+.spmenu .sugs button{font-family:var(--serif);font-size:15.5px;letter-spacing:0}
+.spmenu .hint{display:block;padding:4px 10px;margin:0}
+.spmenu hr{border:0;border-top:1px solid var(--line);margin:5px 4px}
+.spreport{max-height:55vh;overflow:auto;margin:6px 0 4px;border-top:1px solid var(--line)}
+.sprow{display:grid;grid-template-columns:180px 1fr;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
+.spt{font-family:var(--serif);font-size:15px;letter-spacing:0}
+.spw{display:flex;flex-wrap:wrap;gap:6px}
+.spw .chip.bad{text-decoration:underline wavy var(--spell);text-underline-offset:3px;text-decoration-skip-ink:none}
+.spw .chip.voc{text-decoration:underline dotted var(--gold);text-underline-offset:3px;text-decoration-thickness:2px}
+.spw small{color:var(--faint)}
+body.focus.tw #f-text{padding-top:38vh;padding-bottom:55vh}
 #f-text{flex:1;border:0;resize:none;background:transparent;padding:22px 30px 40px 26px;font-family:var(--serif);font-size:17px;line-height:1.65;letter-spacing:0;outline:none;caret-color:var(--gold)}
 #preview{flex:1;overflow:auto;padding:24px 32px 50px 26px;font-family:var(--serif);font-size:18px;line-height:1.65;letter-spacing:0}
 .prose>*{max-width:66ch}
