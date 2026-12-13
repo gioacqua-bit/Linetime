@@ -34,6 +34,8 @@ async function openProject(page) {
   await expect(page.locator("#ptitle")).toHaveText("Test collection");
   await expect(page.locator("#inner .node")).toHaveCount(3);
 }
+/* Places the cursor without keyboard shortcuts, which differ on macOS. */
+const caretAt = (ta, at) => ta.evaluate((el, at) => { const n = at === "end" ? el.value.length : at; el.focus(); el.setSelectionRange(n, n); }, at);
 async function openPiece(page, id) {
   await page.locator(`#inner .node[data-id="${id}"] .hitbox`).click();
   await page.locator(".popup [data-pa=open]").click();
@@ -421,7 +423,7 @@ test.describe("desktop build", () => {
     expect(await near(2)).toBe(true);
     await page.keyboard.press("ArrowUp"); await page.keyboard.press("ArrowUp");
     await expect.poll(() => near(0)).toBe(true);
-    await page.keyboard.press("Control+a");
+    await page.keyboard.press("ControlOrMeta+a");   // Cmd+A on macOS
     await expect(band).toBeHidden();
     await page.keyboard.press("ArrowDown");
     await expect(band).toBeVisible();
@@ -445,12 +447,12 @@ test.describe("desktop build", () => {
     await ta.fill(Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1} of a long piece, long enough to wrap onto a second line in the sidebar.`).join("\n\n"));
     await page.locator("#b-focus").click();
     await ta.click();
-    await page.keyboard.press("Control+End");
+    await caretAt(ta, "end");
     await page.keyboard.type(" More.");
     const y0 = (await page.locator("#bd-band").boundingBox()).y;
     const h = (await ta.boundingBox()).height;
     expect(y0).toBeGreaterThan(h * 0.25); expect(y0).toBeLessThan(h * 0.6);
-    await page.keyboard.press("Control+Home");
+    await caretAt(ta, 0);
     await page.keyboard.press("ArrowDown"); await page.keyboard.press("ArrowDown"); await page.keyboard.press("ArrowDown");
     await page.keyboard.type("Typed here. ");
     for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowDown");
@@ -462,7 +464,7 @@ test.describe("desktop build", () => {
     await openProject(page);
     await openPiece(page, "alpha.md");
     const ta = page.locator("#f-text");
-    await ta.click(); await page.keyboard.press("Control+End");
+    await ta.click(); await caretAt(ta, "end");
     await page.keyboard.type("\n\nThe keepr saw the gray sea near Vell harbour with Ilves.\n\nAn `inlinecodez` span and https://example.org/zzqq stay unmarked.");
     await expect(page.locator("#bd-inner .sp-bad")).toHaveText(["keepr", "Ilves"]);
     await expect(page.locator("#bd-inner .sp-voc")).toHaveText(["gray", "Vell harbour"]);
@@ -470,10 +472,12 @@ test.describe("desktop build", () => {
     await clickOn(page.locator("#bd-inner .sp-voc", { hasText: "gray" }));
     await page.locator("#spmenu").getByRole("menuitem", { name: "Use “grey”" }).click();
     await expect(ta).toHaveValue(/saw the grey sea/);
+    await expect(page.locator("#bd-inner .sp-voc")).toHaveText(["Vell harbour"]);
     await clickOn(page.locator("#bd-inner .sp-bad", { hasText: "keepr" }));
     await expect(page.locator("#spmenu .sugs")).toContainText("keeper");
     await page.locator("#spmenu").getByRole("menuitem", { name: "keeper" }).first().click();
     await expect(ta).toHaveValue(/The keeper saw/);
+    await expect(page.locator("#bd-inner .sp-bad")).toHaveText(["Ilves"]);   // the underlines have moved to the corrected text
     await clickOn(page.locator("#bd-inner .sp-bad", { hasText: "Ilves" }));
     await page.locator("#spmenu").getByRole("menuitem", { name: "Add to the project dictionary" }).click();
     await expect(page.locator("#bd-inner .sp-bad")).toHaveCount(0);
